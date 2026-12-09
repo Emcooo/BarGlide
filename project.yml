@@ -1,0 +1,112 @@
+name: BarGlide
+options:
+  bundleIdPrefix: com.emcooo
+  createIntermediateGroups: true
+  defaultConfig: Debug
+  deploymentTarget:
+    macOS: "27.0"
+  groupSortPosition: top
+
+configs:
+  Debug: debug
+  Release: release
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    MACOSX_DEPLOYMENT_TARGET: "27.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    DEAD_CODE_STRIPPING: YES
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGN_IDENTITY: "-"
+    DEVELOPMENT_TEAM: ""
+
+targets:
+  BarGlideCore:
+    type: framework
+    platform: macOS
+    sources:
+      - path: Sources/BarGlideCore
+    settings:
+      base:
+        PRODUCT_NAME: BarGlideCore
+        PRODUCT_BUNDLE_IDENTIFIER: com.emcooo.barglide.core
+        GENERATE_INFOPLIST_FILE: YES
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        INSTALL_PATH: "@rpath"
+        DYLIB_INSTALL_NAME_BASE: "@rpath"
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/../Frameworks"
+          - "@loader_path/Frameworks"
+
+  BarGlide:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources/BarGlide
+      - path: Resources/Assets.xcassets
+    dependencies:
+      - target: BarGlideCore
+        embed: true
+    entitlements:
+      path: Resources/BarGlide.entitlements
+    settings:
+      base:
+        PRODUCT_NAME: BarGlide
+        PRODUCT_BUNDLE_IDENTIFIER: com.emcooo.barglide
+        INFOPLIST_FILE: Resources/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        ENABLE_HARDENED_RUNTIME: YES
+        COMBINE_HIDPI_IMAGES: YES
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/../Frameworks"
+      configs:
+        Debug:
+          ENABLE_TESTABILITY: YES
+
+  BarGlideTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests/BarGlideTests
+    dependencies:
+      - target: BarGlideCore
+        embed: true
+    settings:
+      base:
+        PRODUCT_NAME: BarGlideTests
+        PRODUCT_BUNDLE_IDENTIFIER: com.emcooo.barglide.tests
+        GENERATE_INFOPLIST_FILE: YES
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/../Frameworks"
+          - "@loader_path/../Frameworks"
+          - "@loader_path/../../.."
+
+schemes:
+  BarGlide:
+    build:
+      targets:
+        BarGlide: all
+        BarGlideCore: [build, test]
+        BarGlideTests: [test]
+    run:
+      config: Debug
+      executable: BarGlide
+    test:
+      config: Debug
+      targets:
+        - BarGlideTests
+    profile:
+      config: Release
+    analyze:
+      config: Debug
+    archive:
+      config: Release
