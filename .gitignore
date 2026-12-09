@@ -1,0 +1,22 @@
+# Xcode & Swift
+DerivedData/
+build/
+.build/
+*.xcuserstate
+*.xcworkspace/xcuserdata/
+*.xcodeproj/xcuserdata/
+*.xcodeproj/project.xcworkspace/xcuserdata/
+*.app/
+*.dmg
+*.zip
+*.dSYM
+*.dSYM.zip
+
+# macOS & Local Tools
+.DS_Store
+.AppleDouble
+.LSOverride
+*.swp
+*~
+.env
+.env.*
