@@ -8,22 +8,23 @@
 
 Seit macOS 27 verwaltet `com.apple.MenuBarAgent` Status-Icons zentral und versteckt überlaufende Icons hinter Apples nativem Überlauf-Pfeil (`«`). Auf MacBooks mit Notch reicht der verfügbare Platz links von der Notch beim Aufklappen jedoch oft nicht für alle versteckten Icons.
 
-**BarGlide** schließt genau diese Lücke:
+**BarGlide** schließt genau diese Lücke — ohne zusätzliches Icon in der Menüleiste und ohne zweite schwebende Leiste darunter:
 - **Rechts von der Notch** bleiben die wichtigsten Icons dauerhaft sichtbar.
-- Über **BarGlides Menüleisten-Pfeil (`‹`)** oder **direktes Scrollen im oberen Menüleisten-Bereich** (`CGEventTap`) öffnet sich die horizontal scrollbare Leiste (wahlweise *unter der Menüleiste* oder *inline links neben der Notch*).
+- **Inline links neben der Notch** (`auxiliaryTopLeftArea`): Beim Klick auf Apples nativen Überlauf-Pfeil (`«`) oder beim direkten Scrollen in der oberen Menüleiste macht BarGlide die bestehende linke Leiste nahtlos horizontal scrollbar — ganz ohne Scrollbar (mit dezentem Rand-Fade).
 - **Mausrad (hoch/runter)** verschiebt die Icons flüssig **nach links und rechts** (120Hz-ProMotion-fähige `CADisplayLink`-Physik, 0 % Idle-Last im Ruhezustand).
-- **Trackpad (links/rechts wischen)** verschiebt die Icons 1:1 samt nativer Trägheit und sanftem Rand-Rückprall.
-- **Klick auf ein Icon** öffnet direkt das jeweilige App-Menü (`AXPress` / `AXShowMenu` mit sicherem Fallback); **Rechtsklick** bietet Direktaktionen (Sekundärmenü, Anpinnen, App in den Vordergrund).
+- **Trackpad (links/rechts wischen)** und **Klicken & Ziehen mit der Maus** verschieben die Icons 1:1 samt sanfter Trägheit und Rand-Rückprall.
+- **Kurzer Klick auf ein Icon** öffnet direkt das jeweilige App-Menü (`AXPress` / `AXShowMenu` mit sicherem Fallback); **Rechtsklick** bietet Direktaktionen (Sekundärmenü, Anpinnen, App in den Vordergrund, Einstellungen).
+- **Einstellungen jederzeit erreichbar:** Da BarGlide standardmäßig kein eigenes Menüleisten-Icon anlegt, öffnen ein erneuter Start von BarGlide (z. B. über Spotlight) oder ein Rechtsklick auf die Scroll-Leiste das Einstellungsfenster.
 
 ## Architektur
 
-- **`BarGlideCore`** (`Sources/BarGlideCore/`): Testbare Kernlogik für Koordinatenkonvertierung (AppKit ↔ CoreGraphics über mehrere Displays), Notch-Geometrie (`auxiliaryTopLeftArea` / `auxiliaryTopRightArea`), Layout-Berechnung, Retina-Crop-Rechtecke, `MenuBarItemClassifier`, `ScrollInputMapper`, `ScrollPhysicsEngine`, `TrailingItemPositionsParser` und System-Icon-Fallbacks.
+- **`BarGlideCore`** (`Sources/BarGlideCore/`): Testbare Kernlogik für Koordinatenkonvertierung (AppKit ↔ CoreGraphics über mehrere Displays), Notch-Geometrie (`auxiliaryTopLeftArea` / `auxiliaryTopRightArea`), Inline-Layout-Berechnung, Retina-Crop-Rechtecke, `MenuBarItemClassifier` (mit strenger Deduplizierung gegen doppelte App-Einträge), `ScrollInputMapper`, `ScrollPhysicsEngine` (inkl. Drag-Trägheit), `TrailingItemPositionsParser` und System-Icon-Fallbacks.
 - **`BarGlide`** (`Sources/BarGlide/`): Native `LSUIElement`-App für macOS 27 mit:
-  - `MenuBarAXService`: Liest `com.apple.MenuBarAgent` (`AXGroup -> AXApplication` / `AXButton`, `menu-bar-overflow-indicator`) sowie parallel `AXExtrasMenuBar` aller laufenden Apps (mit 180 ms Messaging-Timeout und Lockscreen-Erkennung).
-  - `MenuBarCaptureService`: Erfasst Retina-Ausschnitte über `ScreenCaptureKit` (`SCScreenshotManager.captureImage`) mit Request-Coalescing, Timeout-Schutz, In-Memory-Cache und App-Icon-/SF-Symbol-Fallbacks ohne Bildschirmaufnahme.
-  - `MenuBarScrollMonitor`: Schlanker `.scrollWheel`-`CGEventTap` mit automatischer Wiederaktivierung nach Timeout.
-  - `GlideBarPanelController` & `GlideBarStripView`: Nicht-aktivierendes Glas-Panel mit flüssigem Horizontal-Scrollen, Rand-Fades, Hover-Tooltips, Tastaturnavigation (`←`/`→`/`⏎`/`Esc`) sowie sauberen Leer- und Berechtigungszuständen.
-  - `SettingsView`: Einstellungen für Scroll-Verhalten, Leistenposition, Icon-/Notch-Übersicht, Anmeldeobjekt (`SMAppService`) und Berechtigungs-Assistent.
+  - `MenuBarAXService`: Liest `com.apple.MenuBarAgent` (display-spezifisches Menüleisten-Fenster, ohne in `AXApplication`-Unterbäume abzusteigen) und `menu-bar-overflow-indicator` sowie parallel `AXExtrasMenuBar` aller laufenden Apps (mit 180 ms Messaging-Timeout, Lockscreen-Erkennung und Diagnose-Export).
+  - `MenuBarCaptureService`: Erfasst Retina-Ausschnitte der Icons sowie die exakte Menüleisten-Hintergrundfarbe über `ScreenCaptureKit` (`SCScreenshotManager.captureImage`) mit Request-Coalescing, Timeout-Schutz, In-Memory-Cache und App-Icon-/SF-Symbol-Fallbacks ohne Bildschirmaufnahme.
+  - `MenuBarScrollMonitor`: Schlanker `CGEventTap` für `.scrollWheel` und Pass-through-`.leftMouseUp` im Menüleisten-Bereich (erkennt Apples nativen `«`-Überlauf) mit automatischer Wiederaktivierung nach Timeout.
+  - `GlideBarPanelController` & `GlideBarStripView`: Randloses Inline-Panel bündig in der Menüleiste links neben der Notch (keine Scrollbar, nahtloser Hintergrund, Maus-Ziehen, Mausrad/Trackpad, Hover-Tooltips, Tastaturnavigation `←`/`→`/`⏎`/`Esc`).
+  - `SettingsView`: Einstellungen für nativen Überlauf, Maus-Ziehen, Scroll-Verhalten, Icon-/Notch-Übersicht inkl. 1-Klick-Diagnose, Anmeldeobjekt (`SMAppService`) und Berechtigungs-Assistent.
 - **`BarGlideTests`** (`Tests/BarGlideTests/`): Umfassende Unit-Tests für alle Kernmodule und Edge Cases.
 
 ## Lokal bauen & testen (macOS 27.3)

@@ -12,6 +12,26 @@ struct CapturedIconPayload: Sendable {
     let capturedAt: Date
 }
 
+/// Sampled opaque background color of macOS's menu bar backdrop window so the inline
+/// left-of-notch scrollable strip blends seamlessly with zero icon ghosting underneath.
+struct MenuBarBackdropSample: Equatable, Sendable {
+    let red: CGFloat
+    let green: CGFloat
+    let blue: CGFloat
+    let isDark: Bool
+
+    @MainActor
+    var nsColor: NSColor {
+        NSColor(srgbRed: red, green: green, blue: blue, alpha: 1.0)
+    }
+}
+
+/// Combined result returned from a single coalesced ScreenCaptureKit pass.
+struct MenuBarCaptureOutput: Sendable {
+    let icons: [MenuBarItemID: CapturedIconPayload]
+    let backdropSample: MenuBarBackdropSample?
+}
+
 /// Target descriptor passed into `MenuBarCaptureService` so all capture work stays Sendable.
 struct IconCaptureRequest: Sendable {
     let displayCGFrame: CGRect
@@ -19,29 +39,22 @@ struct IconCaptureRequest: Sendable {
     let items: [ClassifiedMenuBarItem]
 }
 
-/// Captures Retina icon slices from macOS 27's `com.apple.MenuBarAgent` window using
-/// `ScreenCaptureKit` (`SCScreenshotManager.captureImage`).
-///
-/// Key safeguards:
-/// - Serialized in-flight capture inside an `actor` so rapid opens never pile up XPC requests to `replayd`.
-/// - Hard timeout guard so a stalled ScreenCaptureKit call never blocks the UI.
-/// - Preserves last-known good Retina crops in memory so overflowed items still show crisp icons when collapsed.
-/// - Skips completely transparent/blank crops and degrades gracefully when Screen Recording is not granted.
+/// Captures Retina icon slices from macOS 27's `com.apple.MenuBarAgent` window AND samples
+/// the Window Server's menu bar backdrop RGB via `ScreenCaptureKit`.
 actor MenuBarCaptureService {
     private let logger = Logger(subsystem: "com.emcooo.barglide", category: "MenuBarCaptureService")
     private var iconCache: [MenuBarItemID: CapturedIconPayload] = [:]
-    private var inFlightTask: Task<[MenuBarItemID: CapturedIconPayload], Never>?
+    private var lastBackdropSample: MenuBarBackdropSample?
+    private var inFlightTask: Task<MenuBarCaptureOutput, Never>?
     private let captureTimeoutSeconds: Double = 2.2
 
     /// Returns cached captures immediately while triggering a single coalesced ScreenCaptureKit capture if permitted.
-    func captureIcons(for request: IconCaptureRequest) async -> [MenuBarItemID: CapturedIconPayload] {
+    func captureIconsAndBackdrop(for request: IconCaptureRequest) async -> MenuBarCaptureOutput {
         guard CGPreflightScreenCaptureAccess() else {
-            return cachedIcons(for: request.items)
-        }
-
-        let capturableItems = request.items.filter { $0.isCapturableOnBar }
-        guard !capturableItems.isEmpty else {
-            return cachedIcons(for: request.items)
+            return MenuBarCaptureOutput(
+                icons: cachedIcons(for: request.items),
+                backdropSample: lastBackdropSample
+            )
         }
 
         if let existing = inFlightTask {
@@ -49,55 +62,60 @@ actor MenuBarCaptureService {
             return mergeWithCache(latest, requestedItems: request.items)
         }
 
-        let task = Task<[MenuBarItemID: CapturedIconPayload], Never> { [captureTimeoutSeconds, logger] in
-            let windowCapture = await Self.captureMenuBarWindowWithTimeout(
+        let capturableItems = request.items.filter { $0.isCapturableOnBar }
+        let task = Task<MenuBarCaptureOutput, Never> { [captureTimeoutSeconds, logger] in
+            let windowCapture = await Self.captureWindowsWithTimeout(
                 displayCGFrame: request.displayCGFrame,
                 scaleFactor: request.backingScaleFactor,
+                needsIcons: !capturableItems.isEmpty,
                 timeoutSeconds: captureTimeoutSeconds,
                 logger: logger
             )
 
             guard let windowCapture else {
-                return [:]
+                return MenuBarCaptureOutput(icons: [:], backdropSample: nil)
             }
 
-            let pixelSize = CGSize(
-                width: CGFloat(windowCapture.image.width),
-                height: CGFloat(windowCapture.image.height)
-            )
-            let now = Date()
             var freshlyCaptured: [MenuBarItemID: CapturedIconPayload] = [:]
+            if let agentImage = windowCapture.agentImage, let agentFrame = windowCapture.agentFrame {
+                let pixelSize = CGSize(
+                    width: CGFloat(agentImage.width),
+                    height: CGFloat(agentImage.height)
+                )
+                let now = Date()
 
-            for classified in capturableItems {
-                guard let crop = IconCropCalculator.cropRect(
-                    itemCGFrame: classified.item.cgFrame,
-                    windowCGFrame: windowCapture.windowFrame,
-                    imagePixelSize: pixelSize
-                ) else {
-                    continue
-                }
-                guard let croppedCG = windowCapture.image.cropping(to: crop.pixelRect) else {
-                    continue
-                }
-                if Self.hasVisibleNonTransparentPixels(croppedCG) {
-                    freshlyCaptured[classified.id] = CapturedIconPayload(
-                        cgImage: croppedCG,
-                        logicalPointSize: crop.logicalPointSize,
-                        capturedAt: now
-                    )
+                for classified in capturableItems {
+                    guard let crop = IconCropCalculator.cropRect(
+                        itemCGFrame: classified.item.cgFrame,
+                        windowCGFrame: agentFrame,
+                        imagePixelSize: pixelSize
+                    ) else {
+                        continue
+                    }
+                    guard let croppedCG = agentImage.cropping(to: crop.pixelRect) else {
+                        continue
+                    }
+                    if Self.hasVisibleNonTransparentPixels(croppedCG) {
+                        freshlyCaptured[classified.id] = CapturedIconPayload(
+                            cgImage: croppedCG,
+                            logicalPointSize: crop.logicalPointSize,
+                            capturedAt: now
+                        )
+                    }
                 }
             }
-            return freshlyCaptured
+
+            return MenuBarCaptureOutput(
+                icons: freshlyCaptured,
+                backdropSample: windowCapture.backdropSample
+            )
         }
 
         inFlightTask = task
         let fresh = await task.value
         inFlightTask = nil
 
-        for (id, payload) in fresh {
-            iconCache[id] = payload
-        }
-        return cachedIcons(for: request.items)
+        return mergeWithCache(fresh, requestedItems: request.items)
     }
 
     func cachedIcons(for items: [ClassifiedMenuBarItem]) -> [MenuBarItemID: CapturedIconPayload] {
@@ -110,42 +128,56 @@ actor MenuBarCaptureService {
         return result
     }
 
+    func cachedBackdropSample() -> MenuBarBackdropSample? {
+        lastBackdropSample
+    }
+
     func clearCache() {
         iconCache.removeAll()
+        lastBackdropSample = nil
     }
 
     private func mergeWithCache(
-        _ fresh: [MenuBarItemID: CapturedIconPayload],
+        _ fresh: MenuBarCaptureOutput,
         requestedItems: [ClassifiedMenuBarItem]
-    ) -> [MenuBarItemID: CapturedIconPayload] {
-        for (id, payload) in fresh {
+    ) -> MenuBarCaptureOutput {
+        for (id, payload) in fresh.icons {
             iconCache[id] = payload
         }
-        return cachedIcons(for: requestedItems)
+        if let sample = fresh.backdropSample {
+            lastBackdropSample = sample
+        }
+        return MenuBarCaptureOutput(
+            icons: cachedIcons(for: requestedItems),
+            backdropSample: lastBackdropSample
+        )
     }
 
     // MARK: - Nonisolated ScreenCaptureKit Capture
 
-    private struct WindowCaptureOutput: Sendable {
-        let image: CGImage
-        let windowFrame: CGRect
+    private struct WindowCaptureBundle: Sendable {
+        let agentImage: CGImage?
+        let agentFrame: CGRect?
+        let backdropSample: MenuBarBackdropSample?
     }
 
-    private nonisolated static func captureMenuBarWindowWithTimeout(
+    private nonisolated static func captureWindowsWithTimeout(
         displayCGFrame: CGRect,
         scaleFactor: CGFloat,
+        needsIcons: Bool,
         timeoutSeconds: Double,
         logger: Logger
-    ) async -> WindowCaptureOutput? {
-        await withTaskGroup(of: WindowCaptureOutput?.self, returning: WindowCaptureOutput?.self) { group in
+    ) async -> WindowCaptureBundle? {
+        await withTaskGroup(of: WindowCaptureBundle?.self, returning: WindowCaptureBundle?.self) { group in
             group.addTask {
                 do {
-                    return try await captureMenuBarAgentWindow(
+                    return try await captureAgentAndBackdrop(
                         displayCGFrame: displayCGFrame,
-                        scaleFactor: scaleFactor
+                        scaleFactor: scaleFactor,
+                        needsIcons: needsIcons
                     )
                 } catch {
-                    logger.debug("ScreenCaptureKit MenuBarAgent capture failed: \(error.localizedDescription, privacy: .public)")
+                    logger.debug("ScreenCaptureKit capture failed: \(error.localizedDescription, privacy: .public)")
                     return nil
                 }
             }
@@ -161,56 +193,152 @@ actor MenuBarCaptureService {
         }
     }
 
-    private nonisolated static func captureMenuBarAgentWindow(
+    private nonisolated static func captureAgentAndBackdrop(
         displayCGFrame: CGRect,
-        scaleFactor: CGFloat
-    ) async throws -> WindowCaptureOutput? {
+        scaleFactor: CGFloat,
+        needsIcons: Bool
+    ) async throws -> WindowCaptureBundle {
         let content = try await SCShareableContent.excludingDesktopWindows(
             false,
             onScreenWindowsOnly: true
         )
 
-        let candidates = content.windows.filter { window in
-            guard window.owningApplication?.bundleIdentifier == MenuBarAXService.menuBarAgentBundleID else {
-                return false
+        var capturedAgentImage: CGImage?
+        var capturedAgentFrame: CGRect?
+
+        if needsIcons {
+            let candidates = content.windows.filter { window in
+                guard window.owningApplication?.bundleIdentifier == MenuBarAXService.menuBarAgentBundleID else {
+                    return false
+                }
+                let frame = window.frame
+                guard frame.width >= 100, frame.height >= 16, frame.height <= 80 else {
+                    return false
+                }
+                return frame.intersects(displayCGFrame)
             }
+
+            let sorted = candidates.sorted { lhs, rhs in
+                let lPriority = Self.layerPriority(lhs.windowLayer)
+                let rPriority = Self.layerPriority(rhs.windowLayer)
+                if lPriority != rPriority {
+                    return lPriority > rPriority
+                }
+                return lhs.frame.width > rhs.frame.width
+            }
+
+            if let targetWindow = sorted.first {
+                let safeScale = max(1.0, scaleFactor)
+                let filter = SCContentFilter(desktopIndependentWindow: targetWindow)
+                let config = SCStreamConfiguration()
+                config.width = max(2, Int((targetWindow.frame.width * safeScale).rounded()))
+                config.height = max(2, Int((targetWindow.frame.height * safeScale).rounded()))
+                config.showsCursor = false
+                config.capturesAudio = false
+                config.shouldBeOpaque = false
+                config.ignoreShadowsSingleWindow = true
+                config.captureResolution = .best
+
+                capturedAgentImage = try await SCScreenshotManager.captureImage(
+                    contentFilter: filter,
+                    configuration: config
+                )
+                capturedAgentFrame = targetWindow.frame
+            }
+        }
+
+        // Sample the Window Server's Menubar backdrop window (no icons drawn on it) for a seamless opaque match.
+        let backdropSample = await sampleMenubarBackdrop(from: content.windows, displayCGFrame: displayCGFrame)
+
+        return WindowCaptureBundle(
+            agentImage: capturedAgentImage,
+            agentFrame: capturedAgentFrame,
+            backdropSample: backdropSample
+        )
+    }
+
+    private nonisolated static func sampleMenubarBackdrop(
+        from windows: [SCWindow],
+        displayCGFrame: CGRect
+    ) async -> MenuBarBackdropSample? {
+        let backdropWindow = windows.first { window in
             let frame = window.frame
-            guard frame.width >= 100, frame.height >= 16, frame.height <= 80 else {
+            guard frame.width >= 200, frame.height >= 16, frame.height <= 64 else {
                 return false
             }
-            return frame.intersects(displayCGFrame)
-        }
-
-        // Prefer layer 25 (verified on macOS 27.3), then layer 24, then widest matching window.
-        let sorted = candidates.sorted { lhs, rhs in
-            let lPriority = Self.layerPriority(lhs.windowLayer)
-            let rPriority = Self.layerPriority(rhs.windowLayer)
-            if lPriority != rPriority {
-                return lPriority > rPriority
+            guard frame.intersects(displayCGFrame) else {
+                return false
             }
-            return lhs.frame.width > rhs.frame.width
+            let title = window.title ?? ""
+            let appName = window.owningApplication?.applicationName ?? ""
+            return title == "Menubar" || (appName == "Window Server" && window.windowLayer == 24)
         }
 
-        guard let targetWindow = sorted.first else {
+        guard let backdropWindow else {
             return nil
         }
 
-        let safeScale = max(1.0, scaleFactor)
-        let filter = SCContentFilter(desktopIndependentWindow: targetWindow)
+        let filter = SCContentFilter(desktopIndependentWindow: backdropWindow)
         let config = SCStreamConfiguration()
-        config.width = max(2, Int((targetWindow.frame.width * safeScale).rounded()))
-        config.height = max(2, Int((targetWindow.frame.height * safeScale).rounded()))
+        config.width = 64
+        config.height = 16
         config.showsCursor = false
         config.capturesAudio = false
-        config.shouldBeOpaque = false
+        config.shouldBeOpaque = true
         config.ignoreShadowsSingleWindow = true
-        config.captureResolution = .best
 
-        let cgImage = try await SCScreenshotManager.captureImage(
+        guard let image = try? await SCScreenshotManager.captureImage(
             contentFilter: filter,
             configuration: config
-        )
-        return WindowCaptureOutput(image: cgImage, windowFrame: targetWindow.frame)
+        ) else {
+            return nil
+        }
+
+        return averageColorSample(from: image)
+    }
+
+    private nonisolated static func averageColorSample(from image: CGImage) -> MenuBarBackdropSample? {
+        let width = min(image.width, 32)
+        let height = min(image.height, 8)
+        guard width > 0, height > 0 else { return nil }
+
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let context = CGContext(
+            data: &pixels,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+        var rSum: Double = 0
+        var gSum: Double = 0
+        var bSum: Double = 0
+        var count: Double = 0
+
+        for idx in stride(from: 0, to: pixels.count, by: 4) {
+            let alpha = pixels[idx + 3]
+            guard alpha > 200 else { continue }
+            rSum += Double(pixels[idx]) / 255.0
+            gSum += Double(pixels[idx + 1]) / 255.0
+            bSum += Double(pixels[idx + 2]) / 255.0
+            count += 1
+        }
+
+        guard count > 0 else { return nil }
+        let r = CGFloat(rSum / count)
+        let g = CGFloat(gSum / count)
+        let b = CGFloat(bSum / count)
+        // Rec. 709 relative luminance
+        let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
+        return MenuBarBackdropSample(red: r, green: g, blue: b, isDark: luminance < 0.5)
     }
 
     private nonisolated static func layerPriority(_ layer: Int) -> Int {
@@ -221,7 +349,6 @@ actor MenuBarCaptureService {
         }
     }
 
-    /// Lightweight alpha scan to avoid caching completely invisible/blank slices.
     private nonisolated static func hasVisibleNonTransparentPixels(_ image: CGImage) -> Bool {
         let sampleWidth = min(image.width, 24)
         let sampleHeight = min(image.height, 24)
@@ -265,16 +392,14 @@ enum MenuBarIconRenderer {
             return (liveImage, false, true)
         }
 
-        // Fallback 1: Known Apple system menu extra SF Symbol.
         if let symbolName = SystemItemSymbolMapper.symbolName(forIdentifier: classified.item.axIdentifier),
            let symbolImage = NSImage(systemSymbolName: symbolName, accessibilityDescription: classified.item.displayName) {
-            let config = NSImage.SymbolConfiguration(pointSize: 15, weight: .medium)
+            let config = NSImage.SymbolConfiguration(pointSize: 14, weight: .medium)
             let configured = symbolImage.withSymbolConfiguration(config) ?? symbolImage
             configured.isTemplate = true
             return (configured, true, false)
         }
 
-        // Fallback 2: Owning app's real application icon.
         if classified.item.ownerPID > 0,
            let runningApp = NSRunningApplication(processIdentifier: classified.item.ownerPID),
            let appIcon = runningApp.icon {
@@ -292,7 +417,6 @@ enum MenuBarIconRenderer {
             return (icon, false, false)
         }
 
-        // Fallback 3: Generic menu bar item SF Symbol.
         let fallback = NSImage(systemSymbolName: "app.dashed", accessibilityDescription: classified.item.displayName)
             ?? NSImage(size: NSSize(width: 18, height: 18))
         fallback.isTemplate = true

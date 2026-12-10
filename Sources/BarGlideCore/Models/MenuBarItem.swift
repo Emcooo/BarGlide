@@ -165,7 +165,16 @@ public struct OverflowIndicatorInfo: Hashable, Sendable {
 
     public static func inferExpanded(fromDescription description: String?) -> Bool {
         guard let lower = description?.lowercased() else { return false }
-        return lower.contains("hide") || lower.contains("ausblenden") || lower.contains("verbergen")
+        if lower.contains("show") || lower.contains("einblenden") || lower.contains("anzeigen") {
+            return false
+        }
+        return lower.contains("hide")
+            || lower.contains("ausblenden")
+            || lower.contains("verbergen")
+            || lower.contains("schließen")
+            || lower.contains("collapse")
+            || lower.contains("einklappen")
+            || lower.contains("»")
     }
 }
 

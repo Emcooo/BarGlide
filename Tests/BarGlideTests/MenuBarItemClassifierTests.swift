@@ -152,4 +152,119 @@ final class MenuBarItemClassifierTests: XCTestCase {
         XCTAssertTrue(snapshot.visibleRightOfNotchItems.isEmpty)
         XCTAssertTrue(snapshot.scrollableItems.isEmpty)
     }
+
+    func testCollapsesRepeatedSameAppDuplicatesAndRejectsGiantFrames() {
+        let geometry = notchedGeometry()
+
+        // Simulate OneDrive leaking multiple duplicate entries across MenuBarAgent & AXExtrasMenuBar
+        var rawItems: [DiscoveredMenuBarItem] = []
+        rawItems.append(
+            DiscoveredMenuBarItem(
+                id: MenuBarItemID(bundleIdentifier: "com.microsoft.OneDrive", ownerName: "OneDrive", axIdentifier: "Item-0", title: "OneDrive"),
+                ownerPID: 700,
+                bundleIdentifier: "com.microsoft.OneDrive",
+                ownerName: "OneDrive",
+                title: "OneDrive",
+                axDescription: "OneDrive",
+                axIdentifier: "Item-0",
+                cgFrame: CGRect(x: 340, y: 6, width: 26, height: 24),
+                isSystemItem: false,
+                supportsPress: true,
+                supportsShowMenu: true,
+                discoverySource: .extrasMenuBar
+            )
+        )
+        for idx in 1...8 {
+            rawItems.append(
+                DiscoveredMenuBarItem(
+                    id: MenuBarItemID(bundleIdentifier: "com.microsoft.OneDrive", ownerName: "OneDrive", axIdentifier: nil, title: "OneDrive", occurrenceIndex: idx),
+                    ownerPID: 700,
+                    bundleIdentifier: "com.microsoft.OneDrive",
+                    ownerName: "OneDrive",
+                    title: "OneDrive",
+                    axDescription: "OneDrive",
+                    axIdentifier: nil,
+                    cgFrame: idx % 2 == 0 ? .zero : CGRect(x: 341, y: 6, width: 26, height: 24),
+                    isSystemItem: false,
+                    supportsPress: true,
+                    supportsShowMenu: false,
+                    discoverySource: .menuBarAgent
+                )
+            )
+        }
+
+        // Giant app-window toolbar control accidentally leaked -> must be filtered out
+        rawItems.append(
+            DiscoveredMenuBarItem(
+                id: MenuBarItemID(bundleIdentifier: "com.microsoft.OneDrive", ownerName: "OneDrive", axIdentifier: "main-window", title: "OneDrive Window"),
+                ownerPID: 700,
+                bundleIdentifier: "com.microsoft.OneDrive",
+                ownerName: "OneDrive",
+                title: "OneDrive Window",
+                axDescription: "OneDrive Window",
+                axIdentifier: "main-window",
+                cgFrame: CGRect(x: 100, y: 120, width: 420, height: 280),
+                isSystemItem: false,
+                supportsPress: true,
+                supportsShowMenu: false,
+                discoverySource: .menuBarAgent
+            )
+        )
+
+        // Two genuinely separate side-by-side status icons from the same app (e.g. Stats CPU + RAM) -> BOTH preserved
+        rawItems.append(
+            DiscoveredMenuBarItem(
+                id: MenuBarItemID(bundleIdentifier: "eu.exelban.Stats", ownerName: "Stats", axIdentifier: "CPU", title: "Stats"),
+                ownerPID: 800,
+                bundleIdentifier: "eu.exelban.Stats",
+                ownerName: "Stats",
+                title: "Stats",
+                axDescription: "Stats",
+                axIdentifier: "CPU",
+                cgFrame: CGRect(x: 420, y: 6, width: 32, height: 24),
+                isSystemItem: false,
+                supportsPress: true,
+                supportsShowMenu: false,
+                discoverySource: .extrasMenuBar
+            )
+        )
+        rawItems.append(
+            DiscoveredMenuBarItem(
+                id: MenuBarItemID(bundleIdentifier: "eu.exelban.Stats", ownerName: "Stats", axIdentifier: "RAM", title: "Stats"),
+                ownerPID: 800,
+                bundleIdentifier: "eu.exelban.Stats",
+                ownerName: "Stats",
+                title: "Stats",
+                axDescription: "Stats",
+                axIdentifier: "RAM",
+                cgFrame: CGRect(x: 460, y: 6, width: 32, height: 24),
+                isSystemItem: false,
+                supportsPress: true,
+                supportsShowMenu: false,
+                discoverySource: .extrasMenuBar
+            )
+        )
+
+        let snapshot = MenuBarItemClassifier.classify(
+            rawItems: rawItems,
+            geometry: geometry,
+            overflowIndicator: nil,
+            pinnedIDs: [],
+            preferredPositions: [:]
+        )
+
+        let oneDriveItems = snapshot.allItems.filter { $0.item.bundleIdentifier == "com.microsoft.OneDrive" }
+        let statsItems = snapshot.allItems.filter { $0.item.bundleIdentifier == "eu.exelban.Stats" }
+        XCTAssertEqual(oneDriveItems.count, 1)
+        XCTAssertEqual(oneDriveItems.first?.placement, .leftOfNotch)
+        XCTAssertEqual(statsItems.count, 2)
+    }
+
+    func testOverflowIndicatorInferExpandedHandlesEnglishAndGermanPhrases() {
+        XCTAssertFalse(OverflowIndicatorInfo.inferExpanded(fromDescription: "Show Hidden Menu Bar Items"))
+        XCTAssertTrue(OverflowIndicatorInfo.inferExpanded(fromDescription: "Hide Hidden Menu Bar Items"))
+        XCTAssertFalse(OverflowIndicatorInfo.inferExpanded(fromDescription: "Ausgeblendete Menüleistenobjekte einblenden"))
+        XCTAssertTrue(OverflowIndicatorInfo.inferExpanded(fromDescription: "Ausgeblendete Menüleistenobjekte ausblenden"))
+        XCTAssertTrue(OverflowIndicatorInfo.inferExpanded(fromDescription: "Menüleistenobjekte verbergen"))
+    }
 }

@@ -2,23 +2,26 @@ import AppKit
 import Foundation
 
 /// AppKit lifecycle delegate for BarGlide.
-/// Enforces single-instance execution, skips live UI startup when hosted under `XCTest`,
-/// and guarantees deterministic teardown of event taps and monitors on quit.
+/// Enforces single-instance execution (opening Settings on the running instance if relaunched),
+/// skips live UI startup when hosted under `XCTest`, and guarantees clean teardown on quit.
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var coordinator: BarGlideCoordinator?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // Guard against launching UI/event taps if ever loaded into an XCTest host.
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
             return
         }
 
-        // Prevent duplicate running instances of BarGlide.
+        // If BarGlide is already running, ask the existing instance to show Settings and exit cleanly.
         if let bundleID = Bundle.main.bundleIdentifier {
             let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
             let currentPID = ProcessInfo.processInfo.processIdentifier
             if running.contains(where: { $0.processIdentifier != currentPID && !$0.isTerminated }) {
+                DistributedNotificationCenter.default().post(
+                    name: BarGlideCoordinator.openSettingsDistributedNotification,
+                    object: nil
+                )
                 NSApp.terminate(nil)
                 return
             }
@@ -29,6 +32,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let coordinator = BarGlideCoordinator()
         self.coordinator = coordinator
         coordinator.start()
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        coordinator?.openSettings(tab: .general)
+        return true
     }
 
     func applicationWillTerminate(_ notification: Notification) {

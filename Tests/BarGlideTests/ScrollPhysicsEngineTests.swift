@@ -56,9 +56,51 @@ final class ScrollPhysicsEngineTests: XCTestCase {
         var engine = ScrollPhysicsEngine(currentOffset: 0, maxOffset: 0)
         engine.apply(.smoothStep(delta: 50))
         engine.apply(.continuousDelta(delta: 20, isMomentum: false))
+        engine.applyDragDelta(40)
+        engine.applyDragRelease(velocity: 500)
 
         XCTAssertEqual(engine.currentOffset, 0)
         XCTAssertEqual(engine.targetOffset, 0)
+        XCTAssertFalse(engine.isCoastingInertia)
+        XCTAssertFalse(engine.needsAnimationTick)
+    }
+
+    func testClickAndDragPanningCoastsWithInertiaAndSettlesIdle() {
+        var engine = ScrollPhysicsEngine(currentOffset: 0, maxOffset: 400)
+        engine.applyDragDelta(60)
+        XCTAssertEqual(engine.currentOffset, 60, accuracy: 0.001)
+        XCTAssertTrue(engine.isTrackingGesture)
+
+        engine.applyDragRelease(velocity: 600)
+        XCTAssertFalse(engine.isTrackingGesture)
+        XCTAssertTrue(engine.isCoastingInertia)
+        XCTAssertTrue(engine.needsAnimationTick)
+
+        var ticks = 0
+        while engine.needsAnimationTick && ticks < 360 {
+            engine.step(dt: 1.0 / 120.0)
+            ticks += 1
+        }
+
+        XCTAssertGreaterThan(engine.currentOffset, 100)
+        XCTAssertLessThanOrEqual(engine.currentOffset, 400)
+        XCTAssertFalse(engine.isCoastingInertia)
+        XCTAssertFalse(engine.needsAnimationTick)
+        XCTAssertEqual(engine.velocity, 0, accuracy: 0.001)
+    }
+
+    func testClickAndDragInertiaArrestsAtBoundaryAndSnapsBack() {
+        var engine = ScrollPhysicsEngine(currentOffset: 170, maxOffset: 200, maxOverscroll: 32)
+        engine.applyDragDelta(10)
+        engine.applyDragRelease(velocity: 1800)
+        XCTAssertTrue(engine.isCoastingInertia)
+
+        for _ in 0..<300 where engine.needsAnimationTick {
+            engine.step(dt: 1.0 / 120.0)
+        }
+
+        XCTAssertEqual(engine.currentOffset, 200, accuracy: 0.25)
+        XCTAssertFalse(engine.isCoastingInertia)
         XCTAssertFalse(engine.needsAnimationTick)
     }
 }

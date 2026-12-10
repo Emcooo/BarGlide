@@ -48,6 +48,7 @@ final class BarLayoutCalculatorTests: XCTestCase {
         )
 
         XCTAssertEqual(layout.effectivePlacement, .belowMenuBar)
+        XCTAssertFalse(layout.isInlineInMenuBar)
         XCTAssertTrue(layout.isScrollable)
         XCTAssertGreaterThan(layout.maxScrollOffset, 0)
         XCTAssertGreaterThanOrEqual(layout.appKitFrame.minX, geometry.appKitScreenFrame.minX + 12)
@@ -56,7 +57,7 @@ final class BarLayoutCalculatorTests: XCTestCase {
         XCTAssertLessThan(layout.appKitFrame.maxY, 945)
     }
 
-    func testLeftOfNotchFitsInsideAuxiliaryTopLeftAreaOnNotchedMacBook() throws {
+    func testLeftOfNotchFillsAuxiliaryTopLeftAreaFlushInlineOnNotchedMacBook() throws {
         let geometry = notchedGeometry()
         let layout = BarLayoutCalculator.calculate(
             itemCount: 25,
@@ -65,15 +66,16 @@ final class BarLayoutCalculatorTests: XCTestCase {
         )
 
         XCTAssertEqual(layout.effectivePlacement, .leftOfNotch)
+        XCTAssertTrue(layout.isInlineInMenuBar)
         XCTAssertTrue(layout.isScrollable)
         let leftArea = try XCTUnwrap(geometry.appKitLeftOfNotchRect)
-        XCTAssertGreaterThanOrEqual(layout.appKitFrame.minX, leftArea.minX)
-        XCTAssertLessThanOrEqual(layout.appKitFrame.maxX, leftArea.maxX)
-        XCTAssertGreaterThanOrEqual(layout.appKitFrame.minY, leftArea.minY)
-        XCTAssertLessThanOrEqual(layout.appKitFrame.maxY, leftArea.maxY)
+        XCTAssertEqual(layout.appKitFrame.minX, leftArea.minX.rounded(), accuracy: 0.5)
+        XCTAssertEqual(layout.appKitFrame.maxX, leftArea.maxX.rounded(), accuracy: 0.5)
+        XCTAssertEqual(layout.appKitFrame.minY, leftArea.minY.rounded(), accuracy: 0.5)
+        XCTAssertEqual(layout.appKitFrame.maxY, leftArea.maxY.rounded(), accuracy: 0.5)
     }
 
-    func testLeftOfNotchFallsBackToBelowMenuBarOnExternalDisplay() {
+    func testLeftOfNotchStaysInlineInTopMenuBarOnExternalDisplay() {
         let geometry = externalGeometry()
         let layout = BarLayoutCalculator.calculate(
             itemCount: 10,
@@ -81,7 +83,10 @@ final class BarLayoutCalculatorTests: XCTestCase {
             placement: .leftOfNotch
         )
 
-        XCTAssertEqual(layout.effectivePlacement, .belowMenuBar)
+        XCTAssertEqual(layout.effectivePlacement, .leftOfNotch)
+        XCTAssertTrue(layout.isInlineInMenuBar)
+        XCTAssertEqual(layout.appKitFrame.maxY, geometry.appKitScreenFrame.maxY, accuracy: 0.5)
+        XCTAssertEqual(layout.appKitFrame.height, geometry.menuBarHeight, accuracy: 0.5)
         XCTAssertGreaterThanOrEqual(layout.appKitFrame.minX, geometry.appKitScreenFrame.minX)
         XCTAssertLessThanOrEqual(layout.appKitFrame.maxX, geometry.appKitScreenFrame.maxX)
     }
@@ -94,6 +99,7 @@ final class BarLayoutCalculatorTests: XCTestCase {
             placement: .belowMenuBar
         )
 
+        XCTAssertFalse(layout.isInlineInMenuBar)
         XCTAssertFalse(layout.isScrollable)
         XCTAssertEqual(layout.maxScrollOffset, 0)
         XCTAssertEqual(layout.appKitFrame.width, BarLayoutMetrics.default.emptyStateWidth)

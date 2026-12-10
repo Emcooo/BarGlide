@@ -4,7 +4,7 @@ import CoreGraphics
 import Foundation
 import QuartzCore
 
-/// Borderless, non-activating floating panel for BarGlide's horizontal icon bar.
+/// Borderless, non-activating floating panel for BarGlide's horizontal icon strip.
 /// Intentionally does not shadow `NSWindow.isVisible`.
 @MainActor
 private final class GlideBarPanel: NSPanel {
@@ -78,7 +78,8 @@ private final class HoverTooltipPanel: NSPanel {
     }
 }
 
-/// Manages the lifecycle, positioning, smooth reveal/dismiss, and outside-click dismissal of `GlideBarPanel`.
+/// Manages the lifecycle, flush inline positioning, seamless menu bar appearance matching,
+/// and outside-click dismissal of `GlideBarPanel`.
 @MainActor
 final class GlideBarPanelController {
     var onVisibilityChanged: ((Bool, CGRect?) -> Void)?
@@ -88,6 +89,8 @@ final class GlideBarPanelController {
     var onActivateApp: ((DiscoveredMenuBarItem) -> Void)?
     var onRequestAccessibility: (() -> Void)?
     var onShowAllItems: (() -> Void)?
+    var onOpenSettings: (() -> Void)?
+    var onQuitApp: (() -> Void)?
 
     private let panel: GlideBarPanel
     private let effectView: NSVisualEffectView
@@ -101,12 +104,10 @@ final class GlideBarPanelController {
     private var showTooltips: Bool = true
     private var tooltipDelayTask: Task<Void, Never>?
 
-    /// Reflects whether the bar is currently presented on screen.
     var isPresented: Bool {
         panel.isVisible
     }
 
-    /// Current panel frame in global CoreGraphics coordinates, or `nil` when hidden.
     var currentCGFrame: CGRect? {
         guard panel.isVisible else { return nil }
         return ScreenGeometryProvider.coordinateConverter().appKitToCG(rect: panel.frame)
@@ -126,21 +127,18 @@ final class GlideBarPanelController {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        panel.hasShadow = true
+        panel.hasShadow = false
         panel.hidesOnDeactivate = false
         panel.isMovable = false
         panel.animationBehavior = .none
 
         let effectView = NSVisualEffectView(frame: NSRect(origin: .zero, size: initialRect.size))
         effectView.autoresizingMask = [.width, .height]
-        effectView.material = .hudWindow
+        effectView.material = .menu
         effectView.blendingMode = .behindWindow
         effectView.state = .active
         effectView.wantsLayer = true
-        effectView.layer?.cornerRadius = 11
         effectView.layer?.masksToBounds = true
-        effectView.layer?.borderWidth = 0.75
-        effectView.layer?.borderColor = NSColor.labelColor.withAlphaComponent(0.14).cgColor
 
         let stripView = GlideBarStripView(frame: effectView.bounds)
         stripView.autoresizingMask = [.width, .height]
@@ -177,6 +175,13 @@ final class GlideBarPanelController {
         stripView.onShowAllItems = { [weak self] in
             self?.onShowAllItems?()
         }
+        stripView.onOpenSettings = { [weak self] in
+            self?.dismiss(animated: false)
+            self?.onOpenSettings?()
+        }
+        stripView.onQuitApp = { [weak self] in
+            self?.onQuitApp?()
+        }
         stripView.onRequestDismiss = { [weak self] in
             self?.dismiss(animated: true)
         }
@@ -185,16 +190,16 @@ final class GlideBarPanelController {
         }
     }
 
-    /// Guards rapid double-toggles when clicking the status bar chevron while open.
     func canToggleNow() -> Bool {
         Date().timeIntervalSince(lastToggleTimestamp) > 0.22
     }
 
-    /// Presents or updates the bar with fresh layout and items.
+    /// Presents or updates the strip with seamless inline menu-bar chrome (or optional floating chrome).
     func present(
         state: GlideBarContentState,
         geometry: ScreenMenuBarGeometry,
         settings: BarGlideSettings,
+        backdropSample: MenuBarBackdropSample?,
         anchorAppKitX: CGFloat?,
         resetScroll: Bool
     ) {
@@ -219,20 +224,26 @@ final class GlideBarPanelController {
         )
 
         let wasVisible = panel.isVisible
-        effectView.layer?.cornerRadius = (layout.effectivePlacement == .leftOfNotch) ? 8 : 11
+        applySurfaceChrome(isInline: layout.isInlineInMenuBar, backdropSample: backdropSample)
 
         panel.setFrame(layout.appKitFrame, display: true)
-        stripView.configure(state: state, settings: settings, resetScroll: resetScroll || !wasVisible)
+        stripView.configure(
+            state: state,
+            settings: settings,
+            isInlineInMenuBar: layout.isInlineInMenuBar,
+            backdropColor: backdropSample?.nsColor,
+            resetScroll: resetScroll || !wasVisible
+        )
 
         if !wasVisible {
-            if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            if layout.isInlineInMenuBar || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                 panel.alphaValue = 1
                 panel.orderFrontRegardless()
             } else {
                 panel.alphaValue = 0
                 panel.orderFrontRegardless()
                 NSAnimationContext.runAnimationGroup { context in
-                    context.duration = 0.13
+                    context.duration = 0.12
                     context.timingFunction = CAMediaTimingFunction(name: .easeOut)
                     panel.animator().alphaValue = 1
                 }
@@ -246,7 +257,6 @@ final class GlideBarPanelController {
         onVisibilityChanged?(true, currentCGFrame)
     }
 
-    /// Feeds a scroll event (e.g., from `CGEventTap` in the menu bar) into the visible strip.
     func handleExternalScroll(_ sample: ScrollWheelSample) {
         guard panel.isVisible else { return }
         stripView.applyScrollSample(sample)
@@ -267,7 +277,7 @@ final class GlideBarPanelController {
         }
 
         NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.10
+            context.duration = 0.08
             context.timingFunction = CAMediaTimingFunction(name: .easeIn)
             panel.animator().alphaValue = 0
         } completionHandler: { [weak self] in
@@ -277,6 +287,31 @@ final class GlideBarPanelController {
                 self.panel.alphaValue = 1
                 self.onVisibilityChanged?(false, nil)
             }
+        }
+    }
+
+    // MARK: - Surface Appearance
+
+    private func applySurfaceChrome(isInline: Bool, backdropSample: MenuBarBackdropSample?) {
+        if isInline {
+            panel.hasShadow = false
+            effectView.material = .menu
+            effectView.layer?.cornerRadius = 0
+            effectView.layer?.borderWidth = 0
+            effectView.layer?.borderColor = nil
+
+            if let backdropSample {
+                panel.appearance = NSAppearance(named: backdropSample.isDark ? .darkAqua : .aqua)
+            } else {
+                panel.appearance = nil
+            }
+        } else {
+            panel.hasShadow = true
+            panel.appearance = nil
+            effectView.material = .hudWindow
+            effectView.layer?.cornerRadius = 11
+            effectView.layer?.borderWidth = 0.75
+            effectView.layer?.borderColor = NSColor.labelColor.withAlphaComponent(0.14).cgColor
         }
     }
 
@@ -291,7 +326,7 @@ final class GlideBarPanelController {
         let displayName = tile.displayName
 
         tooltipDelayTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(160))
+            try? await Task.sleep(for: .milliseconds(180))
             guard !Task.isCancelled, let self, self.panel.isVisible else { return }
             self.tooltipPanel.show(text: displayName, belowAnchorAppKitRect: anchorRect, on: screenFrame)
         }
@@ -315,7 +350,7 @@ final class GlideBarPanelController {
                 guard let self, self.panel.isVisible else { return }
                 let mouseLocation = NSEvent.mouseLocation
                 if !self.panel.frame.insetBy(dx: -2, dy: -2).contains(mouseLocation) {
-                    self.dismiss(animated: true)
+                    self.dismiss(animated: false)
                 }
             }
         }
@@ -323,7 +358,7 @@ final class GlideBarPanelController {
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             if event.keyCode == 53 { // Escape
                 MainActor.assumeIsolated {
-                    self?.dismiss(animated: true)
+                    self?.dismiss(animated: false)
                 }
                 return nil
             }

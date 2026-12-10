@@ -27,7 +27,7 @@ struct SettingsView: View {
                 .tag(SettingsTab.permissions)
         }
         .padding(16)
-        .frame(width: 560, height: 470)
+        .frame(width: 560, height: 500)
     }
 }
 
@@ -38,10 +38,20 @@ private struct GeneralSettingsTab: View {
 
     var body: some View {
         Form {
-            Section("Scrollen & Auslöser") {
+            Section("Menüleisten-Steuerung (links neben der Notch)") {
+                Toggle(
+                    "An Apples nativen Überlauf-Pfeil («) andocken",
+                    isOn: $coordinator.settings.attachToNativeOverflow
+                )
+
                 Toggle(
                     "Direktes Scrollen im Menüleisten-Bereich",
                     isOn: $coordinator.settings.enableMenuBarScrollTrigger
+                )
+
+                Toggle(
+                    "Mit gedrückter Maustaste links/rechts verschieben",
+                    isOn: $coordinator.settings.enableClickAndDragPanning
                 )
 
                 Toggle(
@@ -69,19 +79,18 @@ private struct GeneralSettingsTab: View {
                 }
 
                 HStack {
-                    Text("Scroll-Monitor (CGEventTap)")
+                    Text("Menüleisten-Monitor (CGEventTap)")
                     Spacer()
                     ScrollMonitorStatusBadge(status: coordinator.scrollMonitorStatus)
                 }
             }
 
-            Section("Darstellung der Scroll-Leiste") {
+            Section("Darstellung") {
                 Picker("Position", selection: $coordinator.settings.barPlacement) {
                     ForEach(BarPlacement.allCases, id: \.self) { placement in
                         Text(placement.localizedTitle).tag(placement)
                     }
                 }
-                .pickerStyle(.segmented)
 
                 Picker("Angezeigte Icons", selection: $coordinator.settings.filterMode) {
                     ForEach(BarFilterMode.allCases, id: \.self) { mode in
@@ -91,6 +100,12 @@ private struct GeneralSettingsTab: View {
 
                 Toggle("Leiste nach Icon-Klick automatisch schließen", isOn: $coordinator.settings.autoCloseAfterClick)
                 Toggle("App-Namen beim Überfahren anzeigen", isOn: $coordinator.settings.showHoverTooltips)
+                Toggle("Dezenten Scroll-Indikator anzeigen", isOn: $coordinator.settings.showScrollIndicator)
+                Toggle("Eigenes BarGlide-Icon in der Menüleiste anzeigen", isOn: $coordinator.settings.showMenuBarStatusIcon)
+
+                Text("Ohne eigenes Icon öffnest du diese Einstellungen jederzeit durch erneutes Starten von BarGlide (z. B. über Spotlight) oder per Rechtsklick auf die Scroll-Leiste.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Section("System") {
@@ -149,11 +164,17 @@ private struct IconsAndNotchTab: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Erkannte Menüleisten-Icons")
                         .font(.headline)
-                    Text("Tippe auf den Pin, um wichtige Icons zu markieren. Die Reihenfolge rechts von der Notch kannst du in macOS zusätzlich per ⌘-Ziehen anpassen.")
+                    Text("Rechts von der Notch bleiben deine wichtigsten Icons sichtbar; alle übrigen erscheinen links neben der Notch zum Scrollen und Verschieben.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
+                Button(coordinator.diagnosticCopiedFeedback ? "Kopiert ✓" : "Diagnose kopieren") {
+                    coordinator.copyDiagnosticReportToPasteboard()
+                }
+                .controlSize(.small)
+                .disabled(coordinator.latestSnapshot == nil)
+
                 Button {
                     coordinator.refreshInventoryNow()
                 } label: {
@@ -177,7 +198,7 @@ private struct IconsAndNotchTab: View {
                 )
             } else if let snapshot = coordinator.latestSnapshot {
                 List {
-                    Section("Verborgene / Überlauf-Icons (\(snapshot.scrollableItems.count))") {
+                    Section("Links neben der Notch / Überlauf (\(snapshot.scrollableItems.count))") {
                         if snapshot.scrollableItems.isEmpty {
                             Text("Aktuell sind keine Icons im Überlauf auf diesem Bildschirm.")
                                 .foregroundStyle(.secondary)
@@ -237,7 +258,7 @@ private struct IconsAndNotchTab: View {
                             .background(.blue.opacity(0.14), in: Capsule())
                     } else {
                         Text("Extern / Ohne Notch")
-                            .font(.caption2)
+                            .font(.caption2.weight(.semibold))
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
                             .background(.secondary.opacity(0.14), in: Capsule())
@@ -294,7 +315,7 @@ private struct IconInventoryRow: View {
                     .foregroundStyle(item.isPinnedRightOfNotch ? .blue : .secondary)
             }
             .buttonStyle(.borderless)
-            .help(item.isPinnedRightOfNotch ? "Anpinnen aufheben" : "Als wichtig (rechts von der Notch) markieren")
+            .help(item.isPinnedRightOfNotch ? "Markierung entfernen" : "Als wichtig markieren")
         }
         .padding(.vertical, 2)
     }
@@ -317,7 +338,7 @@ private struct PermissionsTab: View {
 
                 PermissionCard(
                     title: "Bedienungshilfen (Erforderlich)",
-                    subtitle: "Ermöglicht das Auslesen von com.apple.MenuBarAgent, das direkte Scrollen im Menüleisten-Bereich (CGEventTap) und das Öffnen angeklickter App-Menüs via AXPress.",
+                    subtitle: "Ermöglicht das Auslesen von com.apple.MenuBarAgent, das Andocken an den Überlauf-Pfeil («), das Scrollen im Menüleisten-Bereich (CGEventTap) und das Öffnen angeklickter App-Menüs via AXPress.",
                     isGranted: coordinator.permissions.hasAccessibilityPermission,
                     primaryButtonTitle: "Anfragen",
                     onPrimaryAction: { coordinator.permissions.requestAccessibilityPermission() },
@@ -325,8 +346,8 @@ private struct PermissionsTab: View {
                 )
 
                 PermissionCard(
-                    title: "Bildschirmaufnahme (Empfohlen für Live-Icons)",
-                    subtitle: "Erlaubt ScreenCaptureKit, Retina-Ausschnitte der Menüleisten-Icons aus MenuBarAgent anzuzeigen. Ohne diese Freigabe nutzt BarGlide automatisch App-Icons und SF Symbols als Fallback.",
+                    title: "Bildschirmaufnahme (Empfohlen für Live-Icons & nahtlosen Hintergrund)",
+                    subtitle: "Erlaubt ScreenCaptureKit, Retina-Ausschnitte der Menüleisten-Icons sowie die exakte Hintergrundfarbe der Menüleiste zu erfassen. Ohne diese Freigabe nutzt BarGlide automatisch App-Icons und SF Symbols.",
                     isGranted: coordinator.permissions.hasScreenRecordingPermission,
                     primaryButtonTitle: "Anfragen",
                     onPrimaryAction: { coordinator.permissions.requestScreenRecordingPermission() },

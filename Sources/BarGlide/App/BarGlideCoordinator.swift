@@ -15,16 +15,19 @@ enum SettingsTab: String, CaseIterable, Hashable {
 }
 
 /// Central `@MainActor` coordinator orchestrating BarGlide's menu bar discovery,
-/// ScreenCaptureKit icon capture, `CGEventTap` scroll interception, floating strip UI,
-/// and Settings state.
+/// ScreenCaptureKit icon & backdrop capture, `CGEventTap` scroll & native `«` overflow
+/// attachment, inline left-of-notch strip UI, and Settings state.
 @MainActor
 @Observable
 final class BarGlideCoordinator {
+    static let openSettingsDistributedNotification = Notification.Name("com.emcooo.barglide.openSettings")
+
     let permissions = PermissionManager()
 
     var settings: BarGlideSettings {
         didSet {
             settingsStore.save(settings)
+            syncStatusBarItemVisibility()
             syncScrollMonitor()
             if panelController.isPresented, let activeSnapshot = latestSnapshot {
                 renderPanel(using: activeSnapshot, anchorAppKitX: lastAnchorX, resetScroll: false)
@@ -39,6 +42,7 @@ final class BarGlideCoordinator {
     private(set) var isMenuBarAgentDetected: Bool = true
     private(set) var launchAtLoginEnabled: Bool = false
     private(set) var launchAtLoginError: String?
+    private(set) var diagnosticCopiedFeedback: Bool = false
     var selectedSettingsTab: SettingsTab = .general
 
     private let logger = Logger(subsystem: "com.emcooo.barglide", category: "BarGlideCoordinator")
@@ -54,8 +58,10 @@ final class BarGlideCoordinator {
 
     private var cachedHandles: [MenuBarItemID: UncheckedAXElement] = [:]
     private var cachedIcons: [MenuBarItemID: CapturedIconPayload] = [:]
+    private var cachedBackdrop: MenuBarBackdropSample?
     private var lastAnchorX: CGFloat?
     private var activeRefreshTask: Task<Void, Never>?
+    private var overflowProbeTask: Task<Void, Never>?
     private var screenChangeDebounceTask: Task<Void, Never>?
     private var defaultNotificationObservers: [NSObjectProtocol] = []
     private var workspaceNotificationObservers: [NSObjectProtocol] = []
@@ -71,7 +77,6 @@ final class BarGlideCoordinator {
     // MARK: - Lifecycle
 
     func start() {
-        // Apply a short global Accessibility messaging timeout so a hung third-party app never stalls BarGlide.
         AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.18)
 
         displayGeometries = ScreenGeometryProvider.allGeometries()
@@ -81,14 +86,14 @@ final class BarGlideCoordinator {
         }
 
         wirePanelCallbacks()
-        setupStatusBarItem()
+        syncStatusBarItemVisibility()
         setupScrollMonitor()
         installSystemObservers()
 
         if permissions.hasAccessibilityPermission {
             syncScrollMonitor()
             Task { [weak self] in
-                await self?.refreshInventory(captureLiveIcons: false)
+                await self?.refreshInventory(captureLiveIcons: true)
             }
         } else {
             permissions.startPollingWhileAwaitingPermissions()
@@ -99,12 +104,15 @@ final class BarGlideCoordinator {
     func stop() {
         activeRefreshTask?.cancel()
         activeRefreshTask = nil
+        overflowProbeTask?.cancel()
+        overflowProbeTask = nil
         screenChangeDebounceTask?.cancel()
         screenChangeDebounceTask = nil
         permissions.stopPolling()
         panelController.dismiss(animated: false)
         scrollMonitor?.stop()
         statusBarController?.teardown()
+        statusBarController = nil
         removeSystemObservers()
     }
 
@@ -114,7 +122,7 @@ final class BarGlideCoordinator {
         guard panelController.canToggleNow() else { return }
 
         if panelController.isPresented {
-            panelController.dismiss(animated: true)
+            panelController.dismiss(animated: false)
             return
         }
 
@@ -197,6 +205,17 @@ final class BarGlideCoordinator {
         }
     }
 
+    func copyDiagnosticReportToPasteboard() {
+        let report = MenuBarAXService.buildDiagnosticSummary(snapshot: latestSnapshot)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(report, forType: .string)
+        diagnosticCopiedFeedback = true
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            self?.diagnosticCopiedFeedback = false
+        }
+    }
+
     // MARK: - Discovery & Capture Pipeline
 
     func refreshInventory(
@@ -217,7 +236,7 @@ final class BarGlideCoordinator {
 
         guard let geometry else { return }
 
-        let scanResult = await axService.scan()
+        let scanResult = await axService.scan(targetDisplayCGFrame: geometry.cgScreenFrame)
         isMenuBarAgentDetected = scanResult.isMenuBarAgentRunning
 
         if scanResult.isSessionLocked {
@@ -239,25 +258,29 @@ final class BarGlideCoordinator {
         )
         latestSnapshot = snapshot
 
-        // Immediately hydrate panel with cached images so the bar feels instantaneous.
         let quickCached = await captureService.cachedIcons(for: snapshot.allItems)
         for (id, payload) in quickCached {
             cachedIcons[id] = payload
+        }
+        if let backdrop = await captureService.cachedBackdropSample() {
+            cachedBackdrop = backdrop
         }
         if panelController.isPresented {
             renderPanel(using: snapshot, anchorAppKitX: lastAnchorX, resetScroll: false)
         }
 
-        // Follow up with a single coalesced ScreenCaptureKit capture for sharp live Retina crops.
         if captureLiveIcons && permissions.hasScreenRecordingPermission {
             let request = IconCaptureRequest(
                 displayCGFrame: geometry.cgScreenFrame,
                 backingScaleFactor: geometry.backingScaleFactor,
                 items: snapshot.allItems
             )
-            let updatedIcons = await captureService.captureIcons(for: request)
-            for (id, payload) in updatedIcons {
+            let captureOutput = await captureService.captureIconsAndBackdrop(for: request)
+            for (id, payload) in captureOutput.icons {
                 cachedIcons[id] = payload
+            }
+            if let backdrop = captureOutput.backdropSample {
+                cachedBackdrop = backdrop
             }
             if panelController.isPresented, let currentSnapshot = latestSnapshot {
                 renderPanel(using: currentSnapshot, anchorAppKitX: lastAnchorX, resetScroll: false)
@@ -265,7 +288,7 @@ final class BarGlideCoordinator {
         }
     }
 
-    // MARK: - Presentation & Scroll Handling
+    // MARK: - Presentation, Scroll & Native Overflow Handling
 
     private func presentBar(
         on geometry: ScreenMenuBarGeometry?,
@@ -283,13 +306,13 @@ final class BarGlideCoordinator {
                 state: .missingAccessibility,
                 geometry: targetGeometry,
                 settings: settings,
+                backdropSample: cachedBackdrop,
                 anchorAppKitX: anchorAppKitX,
                 resetScroll: true
             )
             return
         }
 
-        // Show immediately using the latest snapshot if available for zero perceived latency.
         if let snapshot = latestSnapshot, snapshot.displayID == targetGeometry.displayID {
             renderPanel(using: snapshot, anchorAppKitX: anchorAppKitX, resetScroll: true)
             if let initialScrollSample {
@@ -300,12 +323,12 @@ final class BarGlideCoordinator {
                 state: .empty(totalVisibleCount: 0),
                 geometry: targetGeometry,
                 settings: settings,
+                backdropSample: cachedBackdrop,
                 anchorAppKitX: anchorAppKitX,
                 resetScroll: true
             )
         }
 
-        // Kick off fresh AX + ScreenCaptureKit scan to keep items and glyphs up to date.
         activeRefreshTask?.cancel()
         activeRefreshTask = Task { [weak self] in
             guard let self else { return }
@@ -343,6 +366,7 @@ final class BarGlideCoordinator {
             state: state,
             geometry: snapshot.geometry,
             settings: settings,
+            backdropSample: cachedBackdrop,
             anchorAppKitX: anchorAppKitX,
             resetScroll: resetScroll
         )
@@ -366,29 +390,94 @@ final class BarGlideCoordinator {
         )
     }
 
+    /// Invoked shortly after a click in the top menu bar row so BarGlide attaches seamlessly
+    /// whenever the user clicks macOS 27's native `«` (`menu-bar-overflow-indicator`) button.
+    private func handleMenuBarClick(_ event: MenuBarClickEvent) {
+        guard settings.attachToNativeOverflow, permissions.hasAccessibilityPermission else {
+            return
+        }
+
+        let geometry = ScreenGeometryProvider.geometry(forDisplayID: event.displayID)
+            ?? ScreenGeometryProvider.geometry(containingCGPoint: event.cgLocation)
+        guard let geometry else { return }
+
+        let previousOverflowFrame = latestSnapshot?.overflowIndicator?.cgFrame
+        let clickHitKnownOverflow = previousOverflowFrame.map { $0.insetBy(dx: -14, dy: -8).contains(event.cgLocation) } ?? false
+
+        overflowProbeTask?.cancel()
+        overflowProbeTask = Task { @MainActor [weak self] in
+            // Allow MenuBarAgent ~105ms to toggle its native overflow state and lay out left-of-notch icons.
+            try? await Task.sleep(for: .milliseconds(105))
+            guard !Task.isCancelled, let self else { return }
+
+            let overflow = await self.axService.probeOverflowIndicator(forDisplayCGFrame: geometry.cgScreenFrame)
+            guard !Task.isCancelled else { return }
+
+            let clickHitLiveOverflow = overflow.map { $0.cgFrame.insetBy(dx: -14, dy: -8).contains(event.cgLocation) } ?? false
+            let clickedOverflowButton = clickHitKnownOverflow || clickHitLiveOverflow
+
+            if overflow?.isExpanded == true {
+                await self.refreshInventory(targetGeometry: geometry, captureLiveIcons: true)
+                guard !Task.isCancelled else { return }
+                if let snapshot = self.latestSnapshot {
+                    let barItems = snapshot.itemsForBar(filterMode: self.settings.filterMode)
+                    if !barItems.isEmpty {
+                        self.renderPanel(using: snapshot, anchorAppKitX: nil, resetScroll: !self.panelController.isPresented)
+                    }
+                }
+                return
+            }
+
+            if clickedOverflowButton {
+                await self.refreshInventory(targetGeometry: geometry, captureLiveIcons: true)
+                guard !Task.isCancelled else { return }
+                if let snapshot = self.latestSnapshot {
+                    let hasExpandedLeftIcons = snapshot.allItems.contains(where: { $0.placement == .leftOfNotch })
+                    let barItems = snapshot.itemsForBar(filterMode: self.settings.filterMode)
+                    if hasExpandedLeftIcons && !barItems.isEmpty {
+                        self.renderPanel(using: snapshot, anchorAppKitX: nil, resetScroll: !self.panelController.isPresented)
+                        return
+                    }
+                }
+            }
+
+            if self.panelController.isPresented {
+                self.panelController.dismiss(animated: false)
+            }
+        }
+    }
+
     // MARK: - Internal Setup
 
-    private func setupStatusBarItem() {
-        statusBarController = StatusBarItemController(
-            onToggleBar: { [weak self] in
-                self?.toggleBarFromStatusItem()
-            },
-            onOpenSettings: { [weak self] in
-                self?.openSettings(tab: .general)
-            },
-            onRefreshIcons: { [weak self] in
-                self?.refreshInventoryNow()
-            },
-            onToggleFilterMode: { [weak self] in
-                self?.toggleFilterMode()
-            },
-            isShowingAllItems: { [weak self] in
-                self?.settings.filterMode == .allItems
-            },
-            onQuit: {
-                NSApp.terminate(nil)
+    /// Only creates a menu bar icon when the user explicitly opts in via Settings (default OFF: zero extra icon).
+    private func syncStatusBarItemVisibility() {
+        if settings.showMenuBarStatusIcon {
+            if statusBarController == nil {
+                statusBarController = StatusBarItemController(
+                    onToggleBar: { [weak self] in
+                        self?.toggleBarFromStatusItem()
+                    },
+                    onOpenSettings: { [weak self] in
+                        self?.openSettings(tab: .general)
+                    },
+                    onRefreshIcons: { [weak self] in
+                        self?.refreshInventoryNow()
+                    },
+                    onToggleFilterMode: { [weak self] in
+                        self?.toggleFilterMode()
+                    },
+                    isShowingAllItems: { [weak self] in
+                        self?.settings.filterMode == .allItems
+                    },
+                    onQuit: {
+                        NSApp.terminate(nil)
+                    }
+                )
             }
-        )
+        } else {
+            statusBarController?.teardown()
+            statusBarController = nil
+        }
     }
 
     private func wirePanelCallbacks() {
@@ -433,6 +522,14 @@ final class BarGlideCoordinator {
             updated.filterMode = .allItems
             self.settings = updated
         }
+
+        panelController.onOpenSettings = { [weak self] in
+            self?.openSettings(tab: .general)
+        }
+
+        panelController.onQuitApp = {
+            NSApp.terminate(nil)
+        }
     }
 
     private func handleIconClick(item: ClassifiedMenuBarItem, secondary: Bool) {
@@ -459,14 +556,20 @@ final class BarGlideCoordinator {
     }
 
     private func setupScrollMonitor() {
-        scrollMonitor = MenuBarScrollMonitor { [weak self] triggerEvent in
-            self?.handleMenuBarScrollTrigger(triggerEvent)
-        }
+        scrollMonitor = MenuBarScrollMonitor(
+            onScrollTrigger: { [weak self] triggerEvent in
+                self?.handleMenuBarScrollTrigger(triggerEvent)
+            },
+            onMenuBarClick: { [weak self] clickEvent in
+                self?.handleMenuBarClick(clickEvent)
+            }
+        )
     }
 
     private func syncScrollMonitor() {
         guard let scrollMonitor else { return }
-        if !settings.enableMenuBarScrollTrigger {
+        let needsMonitor = settings.enableMenuBarScrollTrigger || settings.attachToNativeOverflow
+        if !needsMonitor {
             scrollMonitor.stop()
             scrollMonitorStatus = .inactive
             return
@@ -547,7 +650,18 @@ final class BarGlideCoordinator {
                 self?.panelController.dismiss(animated: false)
             }
         }
-        distributedObservers = [lockObserver]
+
+        let reopenSettingsObserver = DistributedNotificationCenter.default().addObserver(
+            forName: Self.openSettingsDistributedNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.openSettings(tab: .general)
+            }
+        }
+
+        distributedObservers = [lockObserver, reopenSettingsObserver]
     }
 
     private func removeSystemObservers() {

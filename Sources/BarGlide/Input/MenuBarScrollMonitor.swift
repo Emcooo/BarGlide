@@ -5,7 +5,7 @@ import CoreGraphics
 import Foundation
 import OSLog
 
-/// Status of the global menu bar scroll `CGEventTap`.
+/// Status of the global menu bar `CGEventTap`.
 enum ScrollMonitorStatus: Equatable, Sendable {
     case inactive
     case active
@@ -20,8 +20,14 @@ struct MenuBarScrollTriggerEvent: Sendable {
     let cgLocation: CGPoint
 }
 
+/// Pass-through notification delivered when the user clicks inside the top menu bar
+/// (used to detect toggling of macOS 27's native `menu-bar-overflow-indicator` `«` button).
+struct MenuBarClickEvent: Sendable {
+    let displayID: UInt32
+    let cgLocation: CGPoint
+}
+
 /// Thread-safe bridge passed via `userInfo` into the C `CGEventTap` callback.
-/// Uses `NSLock` to avoid any AppKit calls or Swift concurrency violations inside the event tap callback.
 private final class ScrollTapBridge: @unchecked Sendable {
     private let lock = NSLock()
     private var geometries: [ScreenMenuBarGeometry] = []
@@ -30,9 +36,14 @@ private final class ScrollTapBridge: @unchecked Sendable {
     private var barCGFrame: CGRect?
     private var machPort: CFMachPort?
     private let onScrollTrigger: @Sendable (MenuBarScrollTriggerEvent) -> Void
+    private let onMenuBarClick: @Sendable (MenuBarClickEvent) -> Void
 
-    init(onScrollTrigger: @escaping @Sendable (MenuBarScrollTriggerEvent) -> Void) {
+    init(
+        onScrollTrigger: @escaping @Sendable (MenuBarScrollTriggerEvent) -> Void,
+        onMenuBarClick: @escaping @Sendable (MenuBarClickEvent) -> Void
+    ) {
         self.onScrollTrigger = onScrollTrigger
+        self.onMenuBarClick = onMenuBarClick
     }
 
     func setMachPort(_ port: CFMachPort?) {
@@ -66,10 +77,6 @@ private final class ScrollTapBridge: @unchecked Sendable {
             return Unmanaged.passUnretained(event)
         }
 
-        guard type == .scrollWheel else {
-            return Unmanaged.passUnretained(event)
-        }
-
         let location = event.location
 
         lock.lock()
@@ -79,7 +86,25 @@ private final class ScrollTapBridge: @unchecked Sendable {
         let openBarFrame = barCGFrame
         lock.unlock()
 
-        // If the pointer is directly over the open BarGlide strip, let `GlideBarStripView.scrollWheel(with:)` handle it natively.
+        // 1. Pass-through click observation on the top menu bar row so BarGlide attaches seamlessly
+        //    whenever the user clicks Apple's native `«` (`menu-bar-overflow-indicator`) button.
+        if type == .leftMouseUp {
+            if currentSettings.attachToNativeOverflow {
+                if let openBarFrame, currentlyOpen, openBarFrame.contains(location) {
+                    return Unmanaged.passUnretained(event)
+                }
+                if let matched = activeGeometries.first(where: { $0.cgMenuBarRect.contains(location) }) {
+                    onMenuBarClick(MenuBarClickEvent(displayID: matched.displayID, cgLocation: location))
+                }
+            }
+            return Unmanaged.passUnretained(event)
+        }
+
+        guard type == .scrollWheel else {
+            return Unmanaged.passUnretained(event)
+        }
+
+        // If pointer is directly over BarGlide's open strip, let `GlideBarStripView.scrollWheel(with:)` handle it natively.
         if currentlyOpen, let openBarFrame, openBarFrame.contains(location) {
             return Unmanaged.passUnretained(event)
         }
@@ -94,7 +119,6 @@ private final class ScrollTapBridge: @unchecked Sendable {
 
         let sample = Self.extractSample(from: event)
 
-        // When closed, require an intentional scroll impulse (never residual momentum from an app window below).
         if !currentlyOpen && !ScrollInputMapper.shouldRevealBar(for: sample, settings: currentSettings) {
             return Unmanaged.passUnretained(event)
         }
@@ -107,7 +131,7 @@ private final class ScrollTapBridge: @unchecked Sendable {
             )
         )
 
-        // Swallow the scroll event so scrolling in the menu bar does not accidentally scroll windows underneath.
+        // Consume scroll events inside the menu bar so windows underneath do not scroll unintentionally.
         return nil
     }
 
@@ -142,8 +166,8 @@ private final class ScrollTapBridge: @unchecked Sendable {
     }
 }
 
-/// Low-overhead `CGEventTap` monitoring ONLY `.scrollWheel` events in the top menu bar zone
-/// so users can reveal and horizontally glide through hidden icons directly from the menu bar.
+/// Low-overhead `CGEventTap` monitoring `.scrollWheel` and pass-through `.leftMouseUp` on the menu bar row
+/// so BarGlide attaches natively to macOS 27's `«` overflow button AND supports direct menu-bar scrolling.
 @MainActor
 final class MenuBarScrollMonitor {
     private let logger = Logger(subsystem: "com.emcooo.barglide", category: "MenuBarScrollMonitor")
@@ -156,14 +180,14 @@ final class MenuBarScrollMonitor {
     private var bridge: ScrollTapBridge?
 
     private let onScrollTrigger: @MainActor (MenuBarScrollTriggerEvent) -> Void
+    private let onMenuBarClick: @MainActor (MenuBarClickEvent) -> Void
 
-    init(onScrollTrigger: @escaping @MainActor (MenuBarScrollTriggerEvent) -> Void) {
+    init(
+        onScrollTrigger: @escaping @MainActor (MenuBarScrollTriggerEvent) -> Void,
+        onMenuBarClick: @escaping @MainActor (MenuBarClickEvent) -> Void
+    ) {
         self.onScrollTrigger = onScrollTrigger
-    }
-
-    deinit {
-        // Explicit stop() should be called on @MainActor during teardown;
-        // defensive cleanup in case deinit runs while stopped.
+        self.onMenuBarClick = onMenuBarClick
     }
 
     func updateContext(
@@ -194,12 +218,21 @@ final class MenuBarScrollMonitor {
             return status
         }
 
-        let callbackHandler = onScrollTrigger
-        let tapBridge = ScrollTapBridge { triggerEvent in
-            Task { @MainActor in
-                callbackHandler(triggerEvent)
+        let scrollHandler = onScrollTrigger
+        let clickHandler = onMenuBarClick
+
+        let tapBridge = ScrollTapBridge(
+            onScrollTrigger: { triggerEvent in
+                Task { @MainActor in
+                    scrollHandler(triggerEvent)
+                }
+            },
+            onMenuBarClick: { clickEvent in
+                Task { @MainActor in
+                    clickHandler(clickEvent)
+                }
             }
-        }
+        )
         tapBridge.update(
             geometries: geometries,
             settings: settings,
@@ -209,6 +242,7 @@ final class MenuBarScrollMonitor {
 
         let unmanagedBridge = Unmanaged.passRetained(tapBridge)
         let eventMask = CGEventMask(1 << CGEventType.scrollWheel.rawValue)
+            | CGEventMask(1 << CGEventType.leftMouseUp.rawValue)
 
         let callback: CGEventTapCallBack = { proxy, type, event, userInfo in
             guard let userInfo else {
@@ -228,7 +262,7 @@ final class MenuBarScrollMonitor {
         ) else {
             unmanagedBridge.release()
             status = .failedToCreateTap
-            logger.error("Failed to create CGEventTap for menu bar scroll events.")
+            logger.error("Failed to create CGEventTap for menu bar events.")
             return status
         }
 

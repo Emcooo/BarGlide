@@ -57,8 +57,13 @@ struct MenuBarAXScanResult: Sendable {
 }
 
 /// Discovers macOS 27 status items via Accessibility (`AXUIElement`) from both:
-/// 1. `com.apple.MenuBarAgent`'s centralized menu bar window (`AXGroup -> AXApplication` + `AXGroup -> AXButton` with `AXPress`, plus `menu-bar-overflow-indicator`)
-/// 2. Running applications' `AXExtrasMenuBar` hierarchies (parallelized with strict per-app timeouts so frozen apps never stall BarGlide)
+/// 1. Running applications' `AXExtrasMenuBar` hierarchies (authoritative owner attribution for third-party apps)
+/// 2. `com.apple.MenuBarAgent`'s menu bar window for the active display (Apple system extras, live frames, and native `menu-bar-overflow-indicator`)
+///
+/// Key safeguards against duplicate/leaked items:
+/// - Never recurses into `AXApplication` elements (prevents harvesting regular app window buttons as menu bar icons).
+/// - Never smears an `AXApplication` sibling's identity across wide multi-item container groups.
+/// - Filters `MenuBarAgent` to the target display's menu bar window (`16...64pt` height) and rejects non-menubar frames.
 final class MenuBarAXService: Sendable {
     static let menuBarAgentBundleID = "com.apple.MenuBarAgent"
 
@@ -80,8 +85,27 @@ final class MenuBarAXService: Sendable {
         return false
     }
 
-    /// Scans `MenuBarAgent` and running apps' `AXExtrasMenuBar` concurrently.
-    func scan(excludingSelfPID selfPID: pid_t = ProcessInfo.processInfo.processIdentifier) async -> MenuBarAXScanResult {
+    /// Lightweight check of `MenuBarAgent`'s native `menu-bar-overflow-indicator` (`«`) state on a display.
+    func probeOverflowIndicator(forDisplayCGFrame targetDisplayCGFrame: CGRect?) async -> OverflowIndicatorInfo? {
+        guard AXIsProcessTrusted(), !Self.isSessionLocked() else { return nil }
+
+        let agentPID = await MainActor.run {
+            NSWorkspace.shared.runningApplications
+                .first(where: { $0.bundleIdentifier == Self.menuBarAgentBundleID && !$0.isTerminated })?
+                .processIdentifier
+        }
+        guard let agentPID, agentPID > 0 else { return nil }
+
+        return await Task.detached(priority: .userInitiated) { [self] in
+            self.findOverflowIndicatorOnly(agentPID: agentPID, targetDisplayCGFrame: targetDisplayCGFrame)
+        }.value
+    }
+
+    /// Scans `MenuBarAgent` (scoped to `targetDisplayCGFrame` when provided) and running apps' `AXExtrasMenuBar`.
+    func scan(
+        targetDisplayCGFrame: CGRect? = nil,
+        excludingSelfPID selfPID: pid_t = ProcessInfo.processInfo.processIdentifier
+    ) async -> MenuBarAXScanResult {
         guard AXIsProcessTrusted() else {
             return MenuBarAXScanResult(
                 rawItems: [],
@@ -130,27 +154,30 @@ final class MenuBarAXService: Sendable {
 
         let appsByPID = Dictionary(uniqueKeysWithValues: allApps.map { ($0.pid, $0) })
 
-        // 1. Scan MenuBarAgent window(s) off the main thread.
+        // 1. Scan MenuBarAgent's menu bar window for this display (system items, live slots, overflow button).
         let agentResult = await Task.detached(priority: .userInitiated) { [self] in
-            self.scanMenuBarAgent(agent: agentApp, appsByPID: appsByPID, excludingPID: selfPID)
+            self.scanMenuBarAgent(
+                agent: agentApp,
+                appsByPID: appsByPID,
+                targetDisplayCGFrame: targetDisplayCGFrame,
+                excludingPID: selfPID
+            )
         }.value
 
-        // 2. Scan running apps' AXExtrasMenuBar in parallel with bounded concurrency to catch
-        //    real third-party app attribution AND items currently hidden behind the overflow button.
+        // 2. Scan running apps' AXExtrasMenuBar in parallel with bounded concurrency for exact third-party attribution.
         let extrasResults = await scanRunningAppsExtrasMenuBars(allApps)
 
         var combinedItems: [DiscoveredMenuBarItem] = []
         var combinedHandles: [MenuBarItemID: UncheckedAXElement] = [:]
 
-        // Prefer AXExtrasMenuBar handles for third-party items (more reliable AXPress even when overflowed),
-        // and MenuBarAgent handles for system items and wrappers.
-        for entry in agentResult.items {
+        // Add authoritative third-party AXExtrasMenuBar entries first so their real bundle/PID/handles take precedence.
+        for entry in extrasResults {
             combinedItems.append(entry.item)
             combinedHandles[entry.item.id] = entry.handle
         }
-        for entry in extrasResults {
+        for entry in agentResult.items {
             combinedItems.append(entry.item)
-            if combinedHandles[entry.item.id] == nil || entry.item.supportsPress {
+            if combinedHandles[entry.item.id] == nil {
                 combinedHandles[entry.item.id] = entry.handle
             }
         }
@@ -163,6 +190,63 @@ final class MenuBarAXService: Sendable {
             isSessionLocked: false,
             isMenuBarAgentRunning: agentApp != nil
         )
+    }
+
+    // MARK: - Lightweight Overflow Probe
+
+    private func findOverflowIndicatorOnly(
+        agentPID: pid_t,
+        targetDisplayCGFrame: CGRect?
+    ) -> OverflowIndicatorInfo? {
+        let appElement = AXUIElementCreateApplication(agentPID)
+        AXUIElementSetMessagingTimeout(appElement, perAppMessagingTimeoutSeconds)
+
+        guard let targetWindow = selectMenuBarAgentWindow(
+            appElement: appElement,
+            targetDisplayCGFrame: targetDisplayCGFrame
+        ) else {
+            return nil
+        }
+
+        var visited = 0
+        return searchOverflowNode(targetWindow, depth: 0, visited: &visited)
+    }
+
+    private func searchOverflowNode(
+        _ element: AXUIElement,
+        depth: Int,
+        visited: inout Int
+    ) -> OverflowIndicatorInfo? {
+        guard depth <= 6, visited < 600 else { return nil }
+        visited += 1
+
+        let role = copyString(element, attribute: AXConst.role as CFString) ?? ""
+        // Never traverse into hosted third-party AXApplication subtrees.
+        if role == AXConst.applicationRole {
+            return nil
+        }
+
+        let identifier = copyString(element, attribute: AXConst.identifier as CFString)
+        if identifier == OverflowIndicatorInfo.knownIdentifier {
+            let description = copyString(element, attribute: AXConst.description as CFString)
+            let title = copyString(element, attribute: AXConst.title as CFString)
+            let frame = copyFrame(element)
+            return OverflowIndicatorInfo(
+                cgFrame: frame,
+                axDescription: description ?? title,
+                isExpanded: OverflowIndicatorInfo.inferExpanded(fromDescription: description ?? title)
+            )
+        }
+
+        guard let children = copyElementArray(element, attribute: AXConst.children as CFString) else {
+            return nil
+        }
+        for child in children.prefix(160) {
+            if let found = searchOverflowNode(child, depth: depth + 1, visited: &visited) {
+                return found
+            }
+        }
+        return nil
     }
 
     // MARK: - MenuBarAgent Traversal (macOS 27)
@@ -178,9 +262,46 @@ final class MenuBarAXService: Sendable {
         let overflowElement: UncheckedAXElement?
     }
 
+    private func selectMenuBarAgentWindow(
+        appElement: AXUIElement,
+        targetDisplayCGFrame: CGRect?
+    ) -> AXUIElement? {
+        guard let windows = copyElementArray(appElement, attribute: AXConst.windows as CFString) else {
+            return nil
+        }
+
+        var bestMatch: (window: AXUIElement, score: Int, width: CGFloat)?
+        for window in windows {
+            let frame = copyFrame(window)
+            // Skip 0x0 lock-screen windows or unrelated popovers taller than a menu bar.
+            guard frame.width >= 100, frame.height >= 16, frame.height <= 64 else {
+                continue
+            }
+
+            var score = 1
+            if let target = targetDisplayCGFrame {
+                if frame.intersects(target) {
+                    score += 10
+                } else {
+                    continue
+                }
+            }
+
+            if let existing = bestMatch {
+                if score > existing.score || (score == existing.score && frame.width > existing.width) {
+                    bestMatch = (window, score, frame.width)
+                }
+            } else {
+                bestMatch = (window, score, frame.width)
+            }
+        }
+        return bestMatch?.window
+    }
+
     private func scanMenuBarAgent(
         agent: RunningAppDescriptor?,
         appsByPID: [pid_t: RunningAppDescriptor],
+        targetDisplayCGFrame: CGRect?,
         excludingPID: pid_t
     ) -> AgentScanOutput {
         guard let agent else {
@@ -191,39 +312,32 @@ final class MenuBarAXService: Sendable {
         let appElement = AXUIElementCreateApplication(agent.pid)
         AXUIElementSetMessagingTimeout(appElement, perAppMessagingTimeoutSeconds)
 
-        var rootContainers: [AXUIElement] = []
-        if let windows = copyElementArray(appElement, attribute: AXConst.windows as CFString) {
-            for window in windows {
-                // On lock screen or hidden states, MenuBarAgent can expose a 0x0 window; skip empty windows.
-                let frame = copyFrame(window)
-                if frame == .zero || (frame.width >= 10 && frame.height >= 10) {
-                    rootContainers.append(window)
-                }
-            }
-        }
-        if let extrasBar = copyElement(appElement, attribute: AXConst.extrasMenuBar as CFString) {
-            rootContainers.append(extrasBar)
-        }
-        if let menuBar = copyElement(appElement, attribute: AXConst.menuBar as CFString) {
-            rootContainers.append(menuBar)
+        // Scan ONLY the single menu bar window for the active display (avoids multi-window & AXMenuBar/AXExtrasMenuBar duplication).
+        let roots: [AXUIElement]
+        if let window = selectMenuBarAgentWindow(appElement: appElement, targetDisplayCGFrame: targetDisplayCGFrame) {
+            roots = [window]
+        } else if let extrasBar = copyElement(appElement, attribute: AXConst.extrasMenuBar as CFString) {
+            roots = [extrasBar]
+        } else {
+            return AgentScanOutput(items: [], overflowIndicator: nil, overflowElement: nil)
         }
 
         var collected: [ScannedHandleItem] = []
+        var seenFrameBuckets: [CGRect] = []
         var overflowInfo: OverflowIndicatorInfo?
         var overflowHandle: UncheckedAXElement?
         var visitedNodes = 0
-        var occurrenceCounter: [String: Int] = [:]
 
-        for root in rootContainers {
+        for root in roots {
             walkAgentNode(
                 root,
                 agentPID: agent.pid,
                 appsByPID: appsByPID,
                 excludingPID: excludingPID,
-                inheritedOwner: nil,
+                singleItemOwner: nil,
                 depth: 0,
                 visitedNodes: &visitedNodes,
-                occurrenceCounter: &occurrenceCounter,
+                seenFrameBuckets: &seenFrameBuckets,
                 collected: &collected,
                 overflowInfo: &overflowInfo,
                 overflowHandle: &overflowHandle
@@ -242,18 +356,25 @@ final class MenuBarAXService: Sendable {
         agentPID: pid_t,
         appsByPID: [pid_t: RunningAppDescriptor],
         excludingPID: pid_t,
-        inheritedOwner: RunningAppDescriptor?,
+        singleItemOwner: RunningAppDescriptor?,
         depth: Int,
         visitedNodes: inout Int,
-        occurrenceCounter: inout [String: Int],
+        seenFrameBuckets: inout [CGRect],
         collected: inout [ScannedHandleItem],
         overflowInfo: inout OverflowIndicatorInfo?,
         overflowHandle: inout UncheckedAXElement?
     ) {
-        guard depth <= 8, visitedNodes < 1200 else { return }
+        guard depth <= 6, visitedNodes < 900 else { return }
         visitedNodes += 1
 
         let role = copyString(element, attribute: AXConst.role as CFString) ?? ""
+
+        // CRITICAL: Never recurse into a hosted `AXApplication` node!
+        // Walking an `AXApplication`'s children traverses that app's regular windows/toolbars and causes massive false duplicates.
+        if role == AXConst.applicationRole {
+            return
+        }
+
         let identifier = copyString(element, attribute: AXConst.identifier as CFString)
         let title = copyString(element, attribute: AXConst.title as CFString)
         let description = copyString(element, attribute: AXConst.description as CFString)
@@ -270,40 +391,33 @@ final class MenuBarAXService: Sendable {
             return
         }
 
-        let children = copyElementArray(element, attribute: AXConst.children as CFString) ?? []
-
-        // Determine owning application if this node (or a sibling AXApplication child inside an AXGroup)
-        // carries a non-MenuBarAgent PID. Matches macOS 27.3 `AXGroup -> AXApplication` + `AXGroup -> AXButton`.
-        var resolvedOwner = inheritedOwner
-        let elementPID = copyPID(element)
-        if elementPID > 0 && elementPID != agentPID, let app = appsByPID[elementPID] {
-            resolvedOwner = app
-        }
-        if role == AXConst.groupRole || role == AXConst.hostingViewRole {
-            for child in children {
-                let childRole = copyString(child, attribute: AXConst.role as CFString)
-                if childRole == AXConst.applicationRole {
-                    let childPID = copyPID(child)
-                    if childPID > 0, let app = appsByPID[childPID] {
-                        resolvedOwner = app
-                        break
-                    }
-                    if let appTitle = copyString(child, attribute: AXConst.title as CFString), !appTitle.isEmpty {
-                        resolvedOwner = RunningAppDescriptor(pid: childPID, bundleIdentifier: nil, localizedName: appTitle)
-                        break
-                    }
-                }
-            }
-        }
-
-        // Check if this node itself is an actionable status item (`AXButton` or `AXMenuBarItem`).
+        let elementFrame = copyFrame(element)
         let actions = copyActions(element)
         let supportsPress = actions.contains(AXConst.pressAction)
         let supportsShowMenu = actions.contains(AXConst.showMenuAction)
         let isActionableRole = role == AXConst.buttonRole || role == AXConst.menuBarItemRole
 
         if isActionableRole && (supportsPress || supportsShowMenu || identifier != nil) {
-            let frame = copyFrame(element)
+            // Reject implausible frames (e.g., full-bar container buttons or stray window controls).
+            if elementFrame != .zero {
+                guard elementFrame.width >= 4,
+                      elementFrame.width <= MenuBarItemClassifier.maxPlausibleIconWidth,
+                      elementFrame.height >= 4,
+                      elementFrame.height <= MenuBarItemClassifier.maxPlausibleIconHeight else {
+                    return
+                }
+                // Deduplicate same visual slot inside MenuBarAgent's own tree.
+                if seenFrameBuckets.contains(where: {
+                    abs($0.minX - elementFrame.minX) <= 4 && abs($0.minY - elementFrame.minY) <= 4
+                }) {
+                    return
+                }
+                seenFrameBuckets.append(elementFrame)
+            }
+
+            let elementPID = copyPID(element)
+            let directApp = (elementPID > 0 && elementPID != agentPID) ? appsByPID[elementPID] : nil
+            let resolvedOwner = directApp ?? singleItemOwner
             let ownerPID = resolvedOwner?.pid ?? elementPID
             if ownerPID == excludingPID {
                 return
@@ -319,16 +433,12 @@ final class MenuBarAXService: Sendable {
                 ?? SystemItemSymbolMapper.localizedName(forIdentifier: identifier)
                 ?? (isSystem ? "System" : (title ?? description ?? "App"))
 
-            let counterKey = "\(ownerBundle ?? ownerName)::\(identifier ?? title ?? "")"
-            let occurrence = occurrenceCounter[counterKey, default: 0]
-            occurrenceCounter[counterKey] = occurrence + 1
-
             let itemID = MenuBarItemID(
                 bundleIdentifier: ownerBundle,
                 ownerName: ownerName,
                 axIdentifier: identifier,
                 title: title ?? description,
-                occurrenceIndex: occurrence
+                occurrenceIndex: 0
             )
 
             let discovered = DiscoveredMenuBarItem(
@@ -339,7 +449,7 @@ final class MenuBarAXService: Sendable {
                 title: title,
                 axDescription: description,
                 axIdentifier: identifier,
-                cgFrame: frame,
+                cgFrame: elementFrame,
                 isSystemItem: isSystem,
                 supportsPress: supportsPress,
                 supportsShowMenu: supportsShowMenu,
@@ -349,17 +459,39 @@ final class MenuBarAXService: Sendable {
             return
         }
 
-        // Recurse into children, bounding per-node fan-out to avoid pathological trees.
-        for child in children.prefix(256) {
+        let children = copyElementArray(element, attribute: AXConst.children as CFString) ?? []
+        guard !children.isEmpty else { return }
+
+        // Only bind a sibling `AXApplication` owner when this group is a TIGHT single-item wrapper
+        // (e.g. `AXGroup` with 1 `AXApplication` + 1 button/item group, narrow width).
+        // Never bind from a wide multi-item bar container, which would smear one app's name onto every sibling.
+        var childItemOwner = singleItemOwner
+        let isTightWrapper = (role == AXConst.groupRole || role == AXConst.hostingViewRole)
+            && children.count <= 3
+            && (elementFrame == .zero || elementFrame.width <= 140)
+
+        if isTightWrapper {
+            let appChildren = children.filter { copyString($0, attribute: AXConst.role as CFString) == AXConst.applicationRole }
+            if appChildren.count == 1, let appChild = appChildren.first {
+                let childPID = copyPID(appChild)
+                if childPID > 0, childPID != agentPID, let app = appsByPID[childPID] {
+                    childItemOwner = app
+                } else if let appTitle = copyString(appChild, attribute: AXConst.title as CFString), !appTitle.isEmpty {
+                    childItemOwner = RunningAppDescriptor(pid: childPID, bundleIdentifier: nil, localizedName: appTitle)
+                }
+            }
+        }
+
+        for child in children.prefix(160) {
             walkAgentNode(
                 child,
                 agentPID: agentPID,
                 appsByPID: appsByPID,
                 excludingPID: excludingPID,
-                inheritedOwner: resolvedOwner,
+                singleItemOwner: isTightWrapper ? childItemOwner : nil,
                 depth: depth + 1,
                 visitedNodes: &visitedNodes,
-                occurrenceCounter: &occurrenceCounter,
+                seenFrameBuckets: &seenFrameBuckets,
                 collected: &collected,
                 overflowInfo: &overflowInfo,
                 overflowHandle: &overflowHandle
@@ -410,14 +542,19 @@ final class MenuBarAXService: Sendable {
         }
 
         var items: [ScannedHandleItem] = []
-        for (index, child) in children.prefix(32).enumerated() {
+        var seenKeyCounts: [String: Int] = [:]
+
+        for child in children.prefix(24) {
             let role = copyString(child, attribute: AXConst.role as CFString) ?? ""
+            if role == AXConst.applicationRole {
+                continue
+            }
+
             let identifier = copyString(child, attribute: AXConst.identifier as CFString)
             if identifier == OverflowIndicatorInfo.knownIdentifier {
                 continue
             }
 
-            // Some wrappers host the actionable AXMenuBarItem / AXButton one level down.
             let targetElement = resolveActionableChildIfNeeded(child, role: role)
             let targetIdentifier = copyString(targetElement, attribute: AXConst.identifier as CFString) ?? identifier
             let title = copyString(targetElement, attribute: AXConst.title as CFString)
@@ -429,6 +566,10 @@ final class MenuBarAXService: Sendable {
             if frame == .zero {
                 frame = copyFrame(child)
             }
+            if frame != .zero,
+               (frame.height > MenuBarItemClassifier.maxPlausibleIconHeight || frame.width > MenuBarItemClassifier.maxPlausibleIconWidth) {
+                continue
+            }
 
             let actions = copyActions(targetElement)
             let supportsPress = actions.contains(AXConst.pressAction)
@@ -437,12 +578,16 @@ final class MenuBarAXService: Sendable {
                 || app.bundleIdentifier == Self.menuBarAgentBundleID
                 || (targetIdentifier?.hasPrefix("com.apple.menuextra.") == true)
 
+            let dedupSignature = "\(targetIdentifier ?? "")|\(title ?? "")|\(description ?? "")"
+            let occurrence = seenKeyCounts[dedupSignature, default: 0]
+            seenKeyCounts[dedupSignature] = occurrence + 1
+
             let itemID = MenuBarItemID(
                 bundleIdentifier: app.bundleIdentifier,
                 ownerName: app.localizedName,
                 axIdentifier: targetIdentifier,
                 title: title ?? description,
-                occurrenceIndex: index
+                occurrenceIndex: occurrence
             )
 
             let discovered = DiscoveredMenuBarItem(
@@ -471,7 +616,9 @@ final class MenuBarAXService: Sendable {
         }
         if role == AXConst.groupRole || role == AXConst.hostingViewRole,
            let children = copyElementArray(element, attribute: AXConst.children as CFString) {
-            for child in children.prefix(6) {
+            for child in children.prefix(4) {
+                let childRole = copyString(child, attribute: AXConst.role as CFString) ?? ""
+                if childRole == AXConst.applicationRole { continue }
                 let childActions = copyActions(child)
                 if childActions.contains(AXConst.pressAction) || childActions.contains(AXConst.showMenuAction) {
                     return child
@@ -479,6 +626,31 @@ final class MenuBarAXService: Sendable {
             }
         }
         return element
+    }
+
+    /// Produces a compact diagnostic summary for troubleshooting macOS 27 `MenuBarAgent` scans.
+    static func buildDiagnosticSummary(snapshot: DisplayMenuBarSnapshot?) -> String {
+        guard let snapshot else {
+            return "BarGlide Diagnose: Noch kein Snapshot vorhanden."
+        }
+        var lines: [String] = []
+        lines.append("Display: \(snapshot.geometry.localizedName) (Notch: \(snapshot.geometry.hasNotch), BarHeight: \(Int(snapshot.geometry.menuBarHeight))pt)")
+        if let left = snapshot.geometry.cgLeftOfNotchRect {
+            lines.append("LeftOfNotch (CG): x=\(Int(left.minX))..\(Int(left.maxX)) w=\(Int(left.width))")
+        }
+        lines.append("RightOfNotch (CG): x=\(Int(snapshot.geometry.cgRightOfNotchRect.minX))..\(Int(snapshot.geometry.cgRightOfNotchRect.maxX)) w=\(Int(snapshot.geometry.cgRightOfNotchRect.width))")
+        if let overflow = snapshot.overflowIndicator {
+            let of = overflow.cgFrame
+            lines.append("OverflowIndicator: expanded=\(overflow.isExpanded) frame=(\(Int(of.minX)),\(Int(of.minY)),\(Int(of.width))x\(Int(of.height))) desc=\(overflow.axDescription ?? "-")")
+        } else {
+            lines.append("OverflowIndicator: nil")
+        }
+        lines.append("Items total=\(snapshot.allItems.count) | rightOfNotch=\(snapshot.visibleRightOfNotchItems.count) | scrollable=\(snapshot.scrollableItems.count)")
+        for item in snapshot.allItems {
+            let f = item.item.cgFrame
+            lines.append(" - [\(item.placement.rawValue)] \(item.item.ownerName) | label=\(item.item.displayName) | src=\(item.item.discoverySource.rawValue) | axID=\(item.item.axIdentifier ?? "-") | frame=(\(Int(f.minX)),\(Int(f.minY)),\(Int(f.width))x\(Int(f.height)))")
+        }
+        return lines.joined(separator: "\n")
     }
 
     // MARK: - Low-Level AX Helpers
@@ -559,7 +731,6 @@ final class MenuBarAXService: Sendable {
             }
         }
 
-        // Fallback to combined AXFrame attribute if exposed by macOS 27 wrapper views.
         var frameRef: CFTypeRef?
         if AXUIElementCopyAttributeValue(element, AXConst.frame as CFString, &frameRef) == .success,
            let frameVal = frameRef,

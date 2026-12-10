@@ -1,34 +1,35 @@
 import CoreGraphics
 import Foundation
 
-/// Where the floating horizontal scroll bar appears on screen.
+/// Where BarGlide's horizontal scrollable icon strip appears on screen.
 public enum BarPlacement: String, Codable, CaseIterable, Hashable, Sendable {
-    /// Directly below the macOS menu bar as a floating glass capsule (works on notched and external displays).
-    case belowMenuBar
-    /// Inline inside the top-left menu bar strip (`auxiliaryTopLeftArea`) on notched displays; falls back to `belowMenuBar` on external displays.
+    /// Flush inline inside the macOS menu bar on the left side of the notch (`auxiliaryTopLeftArea`),
+    /// seamlessly replacing the clipped overflow strip without creating a second bar below.
     case leftOfNotch
+    /// Optional floating glass capsule positioned directly below the macOS menu bar.
+    case belowMenuBar
 
     public var localizedTitle: String {
         switch self {
-        case .belowMenuBar:
-            return "Unter der Menüleiste"
         case .leftOfNotch:
-            return "Links neben der Notch"
+            return "Inline in der Menüleiste (links neben der Notch)"
+        case .belowMenuBar:
+            return "Unter der Menüleiste (schwebend)"
         }
     }
 }
 
-/// Which items are displayed inside BarGlide's scrollable bar.
+/// Which items are displayed inside BarGlide's scrollable strip.
 public enum BarFilterMode: String, Codable, CaseIterable, Hashable, Sendable {
-    /// Only show items that are overflowed, left of the notch, or not pinned right of the notch.
+    /// Only show items that are overflowed or positioned left of the notch.
     case hiddenAndOverflowOnly
-    /// Show all discovered menu bar items in the scrollable bar.
+    /// Show all discovered menu bar items in the scrollable strip.
     case allItems
 
     public var localizedTitle: String {
         switch self {
         case .hiddenAndOverflowOnly:
-            return "Nur verborgene & übrige Icons"
+            return "Nur ausgeblendete & linke Icons"
         case .allItems:
             return "Alle Menüleisten-Icons"
         }
@@ -37,40 +38,54 @@ public enum BarFilterMode: String, Codable, CaseIterable, Hashable, Sendable {
 
 /// Persistent user configuration for BarGlide.
 public struct BarGlideSettings: Codable, Equatable, Sendable {
-    /// Enables opening and gliding the bar by scrolling directly in the top menu bar zone.
+    /// Automatically enhances Apple's native macOS 27 overflow (`«`) in place on the left of the notch.
+    public var attachToNativeOverflow: Bool
+    /// Enables opening and gliding the strip by scrolling directly in the top menu bar zone.
     public var enableMenuBarScrollTrigger: Bool
-    /// Placement of the scrollable bar relative to the menu bar and notch.
+    /// Enables click-and-drag horizontal panning directly on the icons in the top bar.
+    public var enableClickAndDragPanning: Bool
+    /// Placement of the scrollable strip (`leftOfNotch` inline by default).
     public var barPlacement: BarPlacement
-    /// Filter determining whether only hidden/overflow items or all status items appear in the strip.
+    /// Filter determining whether only hidden/overflow items or all status items appear.
     public var filterMode: BarFilterMode
     /// Maps vertical mouse wheel movement (up/down) to horizontal scrolling (left/right).
     public var mapVerticalWheelToHorizontal: Bool
     /// Inverts horizontal scroll direction for discrete mouse wheel ticks.
     public var invertMouseWheelDirection: Bool
-    /// Sensitivity multiplier for mouse wheel and trackpad scrolling (0.5 ... 2.5).
+    /// Sensitivity multiplier for mouse wheel and trackpad scrolling (0.4 ... 2.5).
     public var scrollSensitivity: Double
-    /// Automatically closes the scrollable bar after clicking an icon to open its menu.
+    /// Automatically closes the scrollable strip after clicking an icon to open its menu.
     public var autoCloseAfterClick: Bool
     /// Shows app name tooltip on hover over an icon tile.
     public var showHoverTooltips: Bool
+    /// Shows a subtle scrollbar indicator at the bottom edge (off by default per user preference).
+    public var showScrollIndicator: Bool
+    /// Optional BarGlide utility icon in the menu bar for quick Settings access (off by default so no extra icon clutters the bar).
+    public var showMenuBarStatusIcon: Bool
     /// User-pinned item IDs (kept right of the notch as priority icons).
     public var pinnedItemIDs: [String]
-    /// Preferred horizontal padding & max width cap for the floating strip.
+    /// Preferred horizontal max width ratio when using `.belowMenuBar` floating mode.
     public var maxBarWidthRatio: Double
 
     public init(
+        attachToNativeOverflow: Bool = true,
         enableMenuBarScrollTrigger: Bool = true,
-        barPlacement: BarPlacement = .belowMenuBar,
+        enableClickAndDragPanning: Bool = true,
+        barPlacement: BarPlacement = .leftOfNotch,
         filterMode: BarFilterMode = .hiddenAndOverflowOnly,
         mapVerticalWheelToHorizontal: Bool = true,
         invertMouseWheelDirection: Bool = false,
         scrollSensitivity: Double = 1.0,
         autoCloseAfterClick: Bool = true,
         showHoverTooltips: Bool = true,
+        showScrollIndicator: Bool = false,
+        showMenuBarStatusIcon: Bool = false,
         pinnedItemIDs: [String] = [],
         maxBarWidthRatio: Double = 0.82
     ) {
+        self.attachToNativeOverflow = attachToNativeOverflow
         self.enableMenuBarScrollTrigger = enableMenuBarScrollTrigger
+        self.enableClickAndDragPanning = enableClickAndDragPanning
         self.barPlacement = barPlacement
         self.filterMode = filterMode
         self.mapVerticalWheelToHorizontal = mapVerticalWheelToHorizontal
@@ -78,8 +93,30 @@ public struct BarGlideSettings: Codable, Equatable, Sendable {
         self.scrollSensitivity = Self.clampedSensitivity(scrollSensitivity)
         self.autoCloseAfterClick = autoCloseAfterClick
         self.showHoverTooltips = showHoverTooltips
+        self.showScrollIndicator = showScrollIndicator
+        self.showMenuBarStatusIcon = showMenuBarStatusIcon
         self.pinnedItemIDs = pinnedItemIDs
         self.maxBarWidthRatio = Self.clampedWidthRatio(maxBarWidthRatio)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.attachToNativeOverflow = try container.decodeIfPresent(Bool.self, forKey: .attachToNativeOverflow) ?? true
+        self.enableMenuBarScrollTrigger = try container.decodeIfPresent(Bool.self, forKey: .enableMenuBarScrollTrigger) ?? true
+        self.enableClickAndDragPanning = try container.decodeIfPresent(Bool.self, forKey: .enableClickAndDragPanning) ?? true
+        self.barPlacement = try container.decodeIfPresent(BarPlacement.self, forKey: .barPlacement) ?? .leftOfNotch
+        self.filterMode = try container.decodeIfPresent(BarFilterMode.self, forKey: .filterMode) ?? .hiddenAndOverflowOnly
+        self.mapVerticalWheelToHorizontal = try container.decodeIfPresent(Bool.self, forKey: .mapVerticalWheelToHorizontal) ?? true
+        self.invertMouseWheelDirection = try container.decodeIfPresent(Bool.self, forKey: .invertMouseWheelDirection) ?? false
+        let rawSensitivity = try container.decodeIfPresent(Double.self, forKey: .scrollSensitivity) ?? 1.0
+        self.scrollSensitivity = Self.clampedSensitivity(rawSensitivity)
+        self.autoCloseAfterClick = try container.decodeIfPresent(Bool.self, forKey: .autoCloseAfterClick) ?? true
+        self.showHoverTooltips = try container.decodeIfPresent(Bool.self, forKey: .showHoverTooltips) ?? true
+        self.showScrollIndicator = try container.decodeIfPresent(Bool.self, forKey: .showScrollIndicator) ?? false
+        self.showMenuBarStatusIcon = try container.decodeIfPresent(Bool.self, forKey: .showMenuBarStatusIcon) ?? false
+        self.pinnedItemIDs = try container.decodeIfPresent([String].self, forKey: .pinnedItemIDs) ?? []
+        let rawRatio = try container.decodeIfPresent(Double.self, forKey: .maxBarWidthRatio) ?? 0.82
+        self.maxBarWidthRatio = Self.clampedWidthRatio(rawRatio)
     }
 
     public static func clampedSensitivity(_ value: Double) -> Double {
@@ -109,7 +146,8 @@ public final class SettingsStore: @unchecked Sendable {
     private let storageKey: String
     private let lock = NSLock()
 
-    public static let defaultKey = "com.emcooo.barglide.settings.v1"
+    // Bumped key so users upgrading from v1 automatically receive the inline left-of-notch defaults.
+    public static let defaultKey = "com.emcooo.barglide.settings.v2"
 
     public init(defaults: UserDefaults = .standard, storageKey: String = SettingsStore.defaultKey) {
         self.defaults = defaults

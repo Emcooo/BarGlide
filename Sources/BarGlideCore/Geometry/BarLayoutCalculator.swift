@@ -14,14 +14,14 @@ public struct BarLayoutMetrics: Equatable, Sendable {
     public let minimumBarWidth: CGFloat
 
     public static let `default` = BarLayoutMetrics(
-        tileWidth: 34,
-        tileHeight: 30,
-        tileSpacing: 4,
-        horizontalPadding: 10,
-        verticalPadding: 5,
+        tileWidth: 30,
+        tileHeight: 26,
+        tileSpacing: 2,
+        horizontalPadding: 8,
+        verticalPadding: 4,
         screenEdgeMargin: 12,
         verticalGapBelowMenuBar: 6,
-        emptyStateWidth: 320,
+        emptyStateWidth: 280,
         minimumBarWidth: 112
     )
 
@@ -64,8 +64,10 @@ public struct BarLayoutMetrics: Equatable, Sendable {
 public struct BarPanelLayout: Equatable, Sendable {
     /// Window frame in AppKit global coordinates.
     public let appKitFrame: CGRect
-    /// Effective placement actually used (e.g., `.leftOfNotch` falls back to `.belowMenuBar` on external displays).
+    /// Effective placement actually used.
     public let effectivePlacement: BarPlacement
+    /// Whether the panel sits flush inside the macOS menu bar row (no border, no shadow, seamless backdrop).
+    public let isInlineInMenuBar: Bool
     /// Total scrollable content width inside the bar viewport.
     public let contentWidth: CGFloat
     /// Maximum horizontal scroll offset (`max(0, contentWidth - viewportWidth)`).
@@ -74,11 +76,13 @@ public struct BarPanelLayout: Equatable, Sendable {
     public init(
         appKitFrame: CGRect,
         effectivePlacement: BarPlacement,
+        isInlineInMenuBar: Bool,
         contentWidth: CGFloat,
         maxScrollOffset: CGFloat
     ) {
         self.appKitFrame = appKitFrame
         self.effectivePlacement = effectivePlacement
+        self.isInlineInMenuBar = isInlineInMenuBar
         self.contentWidth = contentWidth
         self.maxScrollOffset = maxScrollOffset
     }
@@ -88,17 +92,9 @@ public struct BarPanelLayout: Equatable, Sendable {
     }
 }
 
-/// Pure layout calculator for positioning `GlideBarPanel` on notched MacBooks and external displays.
+/// Pure layout calculator for positioning `GlideBarPanel` flush inside the left-of-notch
+/// macOS menu bar (default) or optionally below the menu bar.
 public enum BarLayoutCalculator {
-    /// Calculates the AppKit window frame and scroll bounds for the bar.
-    ///
-    /// - Parameters:
-    ///   - itemCount: Number of icons to display (`0` triggers the empty-state width).
-    ///   - geometry: Active display's menu bar and notch geometry.
-    ///   - placement: Requested placement mode.
-    ///   - anchorAppKitX: Optional preferred X center in AppKit coordinates (for example, BarGlide's status item center or mouse X).
-    ///   - maxWidthRatio: Maximum fraction of display width for `.belowMenuBar` mode.
-    ///   - metrics: Tile and spacing metrics.
     public static func calculate(
         itemCount: Int,
         geometry: ScreenMenuBarGeometry,
@@ -109,30 +105,54 @@ public enum BarLayoutCalculator {
     ) -> BarPanelLayout {
         let contentWidth = metrics.contentWidth(forItemCount: itemCount)
 
-        if placement == .leftOfNotch, let leftArea = geometry.appKitLeftOfNotchRect, leftArea.width >= 120 {
-            let maxInlineWidth = max(100, leftArea.width - 12)
-            let desiredWidth = max(metrics.minimumBarWidth, contentWidth)
-            let width = min(desiredWidth, maxInlineWidth)
-            let height = max(24, min(leftArea.height - 4, metrics.defaultPanelHeight))
+        if placement == .leftOfNotch {
+            // On a notched MacBook, occupy the exact `auxiliaryTopLeftArea` flush inside the menu bar
+            // so macOS's clipped overflow strip on the left of the notch is replaced seamlessly edge-to-edge.
+            if let leftArea = geometry.appKitLeftOfNotchRect, leftArea.width >= 120 {
+                let frame = CGRect(
+                    x: leftArea.minX.rounded(),
+                    y: leftArea.minY.rounded(),
+                    width: leftArea.width.rounded(),
+                    height: leftArea.height.rounded()
+                )
+                let maxScroll = max(0, contentWidth - frame.width)
+                return BarPanelLayout(
+                    appKitFrame: frame,
+                    effectivePlacement: .leftOfNotch,
+                    isInlineInMenuBar: true,
+                    contentWidth: contentWidth,
+                    maxScrollOffset: maxScroll
+                )
+            }
 
-            // Align flush to the right edge of the left-of-notch area (closest to the notch / chevron)
-            let originX = max(leftArea.minX + 6, leftArea.maxX - width - 6)
-            let originY = leftArea.minY + ((leftArea.height - height) * 0.5).rounded()
-            let frame = CGRect(x: originX.rounded(), y: originY.rounded(), width: width.rounded(), height: height.rounded())
+            // On external displays without a notch, still stay flush inline in the top menu bar row
+            // (occupying the left half up to the status area on the right) rather than dropping a bar below.
+            let screen = geometry.appKitScreenFrame
+            let inlineHeight = geometry.menuBarHeight
+            let inlineWidth = max(metrics.minimumBarWidth, (screen.width - geometry.appKitRightOfNotchRect.width).rounded())
+            let frame = CGRect(
+                x: screen.minX.rounded(),
+                y: (screen.maxY - inlineHeight).rounded(),
+                width: min(screen.width, inlineWidth).rounded(),
+                height: inlineHeight.rounded()
+            )
             let maxScroll = max(0, contentWidth - frame.width)
-
             return BarPanelLayout(
                 appKitFrame: frame,
                 effectivePlacement: .leftOfNotch,
+                isInlineInMenuBar: true,
                 contentWidth: contentWidth,
                 maxScrollOffset: maxScroll
             )
         }
 
-        // Default or fallback: floating glass capsule cleanly below the menu bar.
+        // Optional floating mode below the menu bar.
         let screen = geometry.appKitScreenFrame
         let clampedRatio = CGFloat(BarGlideSettings.clampedWidthRatio(maxWidthRatio))
-        let maxAvailableWidth = max(metrics.minimumBarWidth, min(screen.width - metrics.screenEdgeMargin * 2, screen.width * clampedRatio))
+        let maxAvailableWidth = max(
+            metrics.minimumBarWidth,
+            min(screen.width - metrics.screenEdgeMargin * 2, screen.width * clampedRatio)
+        )
         let desiredWidth = max(metrics.minimumBarWidth, contentWidth)
         let width = min(desiredWidth, maxAvailableWidth)
         let height = metrics.defaultPanelHeight
@@ -141,7 +161,6 @@ public enum BarLayoutCalculator {
         if let anchor = anchorAppKitX {
             preferredCenterX = anchor
         } else if geometry.hasNotch {
-            // Anchor subtly near the left edge of the right-of-notch strip (where overflow / chevron sits).
             preferredCenterX = geometry.appKitRightOfNotchRect.minX
         } else {
             preferredCenterX = screen.midX
@@ -153,14 +172,23 @@ public enum BarLayoutCalculator {
         let originX = max(minX, min(unclampedX, maxX))
 
         let menuBarBottomY = screen.maxY - geometry.menuBarHeight
-        let originY = max(screen.minY + metrics.screenEdgeMargin, menuBarBottomY - metrics.verticalGapBelowMenuBar - height)
+        let originY = max(
+            screen.minY + metrics.screenEdgeMargin,
+            menuBarBottomY - metrics.verticalGapBelowMenuBar - height
+        )
 
-        let frame = CGRect(x: originX.rounded(), y: originY.rounded(), width: width.rounded(), height: height.rounded())
+        let frame = CGRect(
+            x: originX.rounded(),
+            y: originY.rounded(),
+            width: width.rounded(),
+            height: height.rounded()
+        )
         let maxScroll = max(0, contentWidth - frame.width)
 
         return BarPanelLayout(
             appKitFrame: frame,
             effectivePlacement: .belowMenuBar,
+            isInlineInMenuBar: false,
             contentWidth: contentWidth,
             maxScrollOffset: maxScroll
         )

@@ -3,20 +3,23 @@ import Foundation
 
 /// Framerate-independent horizontal scroll physics engine supporting:
 /// - Critically-damped smooth target easing for stepped mouse wheel scrolling
-/// - 1:1 direct tracking with subtle rubber-banding at edges for trackpad swipes
-/// - Smooth spring snap-back on edge overscroll
-/// - Deterministic idle settlement so display links stop completely when at rest
+/// - 1:1 direct tracking with subtle rubber-banding at edges for trackpad swipes AND click-and-drag mouse panning
+/// - Natural inertial flick coasting on mouse drag release
+/// - Smooth spring snap-back on edge overscroll and deterministic 0% idle settlement
 public struct ScrollPhysicsEngine: Equatable, Sendable {
     public private(set) var currentOffset: CGFloat
     public private(set) var targetOffset: CGFloat
     public private(set) var maxOffset: CGFloat
     public private(set) var velocity: CGFloat
     public private(set) var isTrackingGesture: Bool
+    public private(set) var isCoastingInertia: Bool
 
-    /// Maximum visual rubber-band travel beyond `[0, maxOffset]` during active trackpad drag.
+    /// Maximum visual rubber-band travel beyond `[0, maxOffset]` during active drag.
     public var maxOverscroll: CGFloat
-    /// Exponential smoothing speed for mouse wheel steps (higher = snappier).
+    /// Exponential smoothing speed for mouse wheel steps and edge snap-back (higher = snappier).
     public var smoothingResponsiveness: CGFloat
+    /// Exponential decay rate for free-coasting inertial drag velocity (points/sec per second).
+    public var inertiaDecelerationRate: CGFloat
     /// Threshold below which animations settle to exact target and stop ticking.
     public var settleEpsilon: CGFloat
 
@@ -25,6 +28,7 @@ public struct ScrollPhysicsEngine: Equatable, Sendable {
         maxOffset: CGFloat = 0,
         maxOverscroll: CGFloat = 36,
         smoothingResponsiveness: CGFloat = 16.0,
+        inertiaDecelerationRate: CGFloat = 6.2,
         settleEpsilon: CGFloat = 0.2
     ) {
         let clampedMax = max(0, maxOffset)
@@ -34,19 +38,21 @@ public struct ScrollPhysicsEngine: Equatable, Sendable {
         self.maxOffset = clampedMax
         self.velocity = 0
         self.isTrackingGesture = false
+        self.isCoastingInertia = false
         self.maxOverscroll = max(0, maxOverscroll)
         self.smoothingResponsiveness = max(1, smoothingResponsiveness)
+        self.inertiaDecelerationRate = max(1, inertiaDecelerationRate)
         self.settleEpsilon = max(0.01, settleEpsilon)
     }
 
-    /// `true` while the bar still needs per-frame `step(dt:)` updates.
+    /// `true` while the strip still needs per-frame `step(dt:)` updates.
     public var needsAnimationTick: Bool {
         if isTrackingGesture {
             return false
         }
         let distance = abs(targetOffset - currentOffset)
         let outOfBounds = currentOffset < -settleEpsilon || currentOffset > maxOffset + settleEpsilon
-        return distance > settleEpsilon || abs(velocity) > 1.0 || outOfBounds
+        return isCoastingInertia || distance > settleEpsilon || abs(velocity) > 6.0 || outOfBounds
     }
 
     /// Normalized scroll progress in `0...1` (clamped).
@@ -62,26 +68,67 @@ public struct ScrollPhysicsEngine: Equatable, Sendable {
         if !isTrackingGesture {
             currentOffset = clamp(currentOffset, min: 0, max: maxOffset)
         }
+        if maxOffset <= 0 {
+            velocity = 0
+            isCoastingInertia = false
+        }
     }
 
-    /// Jumps immediately to a clamped offset (for example when reopening or keyboard jumping).
+    /// Jumps immediately to a clamped offset (for example when opening or resetting).
     public mutating func jump(to offset: CGFloat) {
         let clamped = clamp(offset, min: 0, max: maxOffset)
         currentOffset = clamped
         targetOffset = clamped
         velocity = 0
         isTrackingGesture = false
+        isCoastingInertia = false
     }
 
     /// Smoothly scrolls so a given tile range `[minX, maxX]` becomes visible inside `viewportWidth`.
     public mutating func revealRange(minX: CGFloat, maxX: CGFloat, viewportWidth: CGFloat, padding: CGFloat = 12) {
         guard maxOffset > 0 else { return }
+        isCoastingInertia = false
         if minX - padding < targetOffset {
             targetOffset = clamp(minX - padding, min: 0, max: maxOffset)
             isTrackingGesture = false
         } else if maxX + padding > targetOffset + viewportWidth {
             targetOffset = clamp(maxX + padding - viewportWidth, min: 0, max: maxOffset)
             isTrackingGesture = false
+        }
+    }
+
+    /// Applies direct horizontal click-and-drag movement (`delta > 0` scrolls content right / forward).
+    public mutating func applyDragDelta(_ delta: CGFloat) {
+        isCoastingInertia = false
+        velocity = 0
+        apply(.continuousDelta(delta: delta, isMomentum: false))
+    }
+
+    /// Ends a mouse click-and-drag gesture and starts smooth inertial coasting when released with velocity.
+    public mutating func applyDragRelease(velocity releaseVelocity: CGFloat) {
+        isTrackingGesture = false
+        guard maxOffset > 0 else {
+            jump(to: 0)
+            return
+        }
+
+        // If already pulled past an edge, snap straight back without coasting further out.
+        if currentOffset < 0 || currentOffset > maxOffset {
+            velocity = 0
+            isCoastingInertia = false
+            targetOffset = clamp(currentOffset, min: 0, max: maxOffset)
+            return
+        }
+
+        let clampedVelocity = clamp(releaseVelocity, min: -2800, max: 2800)
+        if abs(clampedVelocity) >= 45 {
+            velocity = clampedVelocity
+            isCoastingInertia = true
+            targetOffset = clamp(currentOffset, min: 0, max: maxOffset)
+        } else {
+            velocity = 0
+            isCoastingInertia = false
+            targetOffset = clamp(currentOffset, min: 0, max: maxOffset)
         }
     }
 
@@ -93,6 +140,7 @@ public struct ScrollPhysicsEngine: Equatable, Sendable {
 
         case .smoothStep(let delta):
             isTrackingGesture = false
+            isCoastingInertia = false
             guard maxOffset > 0 else {
                 targetOffset = 0
                 return
@@ -100,6 +148,7 @@ public struct ScrollPhysicsEngine: Equatable, Sendable {
             targetOffset = clamp(targetOffset + delta, min: 0, max: maxOffset)
 
         case .continuousDelta(let delta, let isMomentum):
+            isCoastingInertia = false
             guard maxOffset > 0 else {
                 targetOffset = 0
                 currentOffset = 0
@@ -111,7 +160,6 @@ public struct ScrollPhysicsEngine: Equatable, Sendable {
                 isTrackingGesture = false
                 let proposed = currentOffset + delta
                 if proposed < 0 || proposed > maxOffset {
-                    // Gently damp momentum at the edges instead of harsh teleporting.
                     let clamped = clamp(proposed, min: 0, max: maxOffset)
                     let excess = proposed - clamped
                     currentOffset = clamped + dampenedOverscroll(excess * 0.35)
@@ -137,13 +185,12 @@ public struct ScrollPhysicsEngine: Equatable, Sendable {
 
         case .gestureEnded:
             isTrackingGesture = false
-            targetOffset = clamp(targetOffset, min: 0, max: maxOffset)
+            isCoastingInertia = false
+            targetOffset = clamp(currentOffset, min: 0, max: maxOffset)
         }
     }
 
-    /// Advances smooth mouse-wheel easing or overscroll bounce-back by `dt` seconds.
-    ///
-    /// - Returns: `true` if `currentOffset` changed during this tick.
+    /// Advances smooth mouse-wheel easing, inertial drag coasting, or overscroll snap-back by `dt` seconds.
     @discardableResult
     public mutating func step(dt rawDeltaTime: TimeInterval) -> Bool {
         guard !isTrackingGesture else { return false }
@@ -151,16 +198,41 @@ public struct ScrollPhysicsEngine: Equatable, Sendable {
         let dt = CGFloat(min(max(rawDeltaTime, 1.0 / 240.0), 1.0 / 15.0))
         let previous = currentOffset
 
+        if isCoastingInertia {
+            let decay = exp(-inertiaDecelerationRate * dt)
+            let displacement = velocity * dt
+            let proposed = currentOffset + displacement
+            velocity *= decay
+
+            if proposed < 0 || proposed > maxOffset {
+                // Softly arrest inertia at the boundary and transition into spring snap-back.
+                let clamped = clamp(proposed, min: 0, max: maxOffset)
+                let excess = proposed - clamped
+                currentOffset = clamped + dampenedOverscroll(excess * 0.5)
+                targetOffset = clamped
+                velocity = 0
+                isCoastingInertia = false
+            } else {
+                currentOffset = proposed
+                targetOffset = proposed
+                if abs(velocity) < 12.0 {
+                    velocity = 0
+                    isCoastingInertia = false
+                    targetOffset = clamp(currentOffset, min: 0, max: maxOffset)
+                }
+            }
+            return abs(currentOffset - previous) > 0.001
+        }
+
         targetOffset = clamp(targetOffset, min: 0, max: maxOffset)
         let diff = targetOffset - currentOffset
 
-        if abs(diff) <= settleEpsilon && abs(velocity) <= 1.0 {
+        if abs(diff) <= settleEpsilon && abs(velocity) <= 6.0 {
             currentOffset = targetOffset
             velocity = 0
             return abs(currentOffset - previous) > 0.001
         }
 
-        // Exponential decay interpolation is unconditionally stable across 60Hz, 120Hz ProMotion, and frame drops.
         let factor = 1.0 - exp(-smoothingResponsiveness * dt)
         let nextOffset = currentOffset + diff * factor
         velocity = (nextOffset - currentOffset) / dt
@@ -177,7 +249,6 @@ public struct ScrollPhysicsEngine: Equatable, Sendable {
     private func dampenedOverscroll(_ rawOverscroll: CGFloat) -> CGFloat {
         guard maxOverscroll > 0 else { return 0 }
         let positive = max(0, rawOverscroll)
-        // Asymptotic rubber-band curve approaching maxOverscroll smoothly.
         return maxOverscroll * (1.0 - exp(-positive / (maxOverscroll * 1.4)))
     }
 
