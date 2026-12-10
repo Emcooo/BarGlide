@@ -95,6 +95,67 @@ public struct BarPanelLayout: Equatable, Sendable {
 /// Pure layout calculator for positioning `GlideBarPanel` flush inside the left-of-notch
 /// macOS menu bar (default) or optionally below the menu bar.
 public enum BarLayoutCalculator {
+    /// Calculates the passive inline strip occupying ONLY the unused menu bar space between the
+    /// active app's last menu item (`fullMenusReservedWidth`) and the left edge of the notch.
+    ///
+    /// Returns `nil` when `itemCount == 0` or when fewer than `minimumPassiveWidth` points remain
+    /// free, guaranteeing BarGlide never overlaps active app menus in passive mode.
+    public static func calculatePassiveInline(
+        itemCount: Int,
+        geometry: ScreenMenuBarGeometry,
+        fullMenusReservedWidth: CGFloat,
+        contentWidthOverride: CGFloat? = nil,
+        minimumPassiveWidth: CGFloat = 44,
+        metrics: BarLayoutMetrics = .default
+    ) -> BarPanelLayout? {
+        guard itemCount > 0 else { return nil }
+        let contentWidth = contentWidthOverride ?? metrics.contentWidth(forItemCount: itemCount)
+        let reserved = max(0, fullMenusReservedWidth)
+
+        if let leftArea = geometry.appKitLeftOfNotchRect, leftArea.width >= minimumPassiveWidth {
+            let availableWidth = leftArea.width - reserved
+            guard availableWidth >= minimumPassiveWidth else { return nil }
+            let stripWidth = min(availableWidth, max(minimumPassiveWidth, contentWidth)).rounded()
+            let frame = CGRect(
+                x: (leftArea.maxX - stripWidth).rounded(),
+                y: leftArea.minY.rounded(),
+                width: stripWidth,
+                height: leftArea.height.rounded()
+            )
+            let maxScroll = max(0, contentWidth - frame.width)
+            return BarPanelLayout(
+                appKitFrame: frame,
+                effectivePlacement: .leftOfNotch,
+                isInlineInMenuBar: true,
+                contentWidth: contentWidth,
+                maxScrollOffset: maxScroll
+            )
+        }
+
+        // External display without a notch: sit in the unused middle space right before the status icons.
+        let screen = geometry.appKitScreenFrame
+        let inlineHeight = geometry.menuBarHeight
+        let availableLeftLimit = max(0, (screen.width - geometry.appKitRightOfNotchRect.width).rounded())
+        let availableWidth = availableLeftLimit - reserved
+        guard availableWidth >= minimumPassiveWidth else { return nil }
+
+        let stripWidth = min(availableWidth, max(minimumPassiveWidth, contentWidth)).rounded()
+        let frame = CGRect(
+            x: (screen.minX + availableLeftLimit - stripWidth).rounded(),
+            y: (screen.maxY - inlineHeight).rounded(),
+            width: stripWidth,
+            height: inlineHeight.rounded()
+        )
+        let maxScroll = max(0, contentWidth - frame.width)
+        return BarPanelLayout(
+            appKitFrame: frame,
+            effectivePlacement: .leftOfNotch,
+            isInlineInMenuBar: true,
+            contentWidth: contentWidth,
+            maxScrollOffset: maxScroll
+        )
+    }
+
     public static func calculate(
         itemCount: Int,
         geometry: ScreenMenuBarGeometry,

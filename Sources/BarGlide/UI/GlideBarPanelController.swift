@@ -91,6 +91,10 @@ final class GlideBarPanelController {
     var onShowAllItems: (() -> Void)?
     var onOpenSettings: (() -> Void)?
     var onQuitApp: (() -> Void)?
+    var onPromoteToExpanded: (() -> Void)?
+    /// Called when the user clicks outside an expanded bar or presses Escape.
+    /// `clickedInsideMenuBar` is `true` when the outside click landed on the top menu bar row (e.g. Apple's `»` button).
+    var onExitExpanded: ((_ clickedInsideMenuBar: Bool) -> Void)?
 
     private let panel: GlideBarPanel
     private let effectView: NSVisualEffectView
@@ -101,8 +105,10 @@ final class GlideBarPanelController {
     private var localKeyMonitor: Any?
     private var lastToggleTimestamp: Date = .distantPast
     private var currentScreenFrame: CGRect = .zero
+    private var currentMenuBarAppKitRect: CGRect = .zero
     private var showTooltips: Bool = true
     private var tooltipDelayTask: Task<Void, Never>?
+    private(set) var isExpandedPresentation: Bool = false
 
     var isPresented: Bool {
         panel.isVisible
@@ -122,8 +128,8 @@ final class GlideBarPanelController {
             defer: true
         )
         panel.isFloatingPanel = true
-        panel.becomesKeyOnlyIfNeeded = false
-        panel.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
+        panel.becomesKeyOnlyIfNeeded = true
+        panel.level = .statusBar
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
         panel.isOpaque = false
         panel.backgroundColor = .clear
@@ -183,10 +189,21 @@ final class GlideBarPanelController {
             self?.onQuitApp?()
         }
         stripView.onRequestDismiss = { [weak self] in
-            self?.dismiss(animated: true)
+            self?.handleDismissRequest(clickedInsideMenuBar: false)
+        }
+        stripView.onPromoteToExpanded = { [weak self] in
+            self?.onPromoteToExpanded?()
         }
         stripView.onHoverItemChanged = { [weak self] tile, localTileRect in
             self?.handleHoverChange(tile: tile, localTileRect: localTileRect)
+        }
+    }
+
+    private func handleDismissRequest(clickedInsideMenuBar: Bool) {
+        if let onExitExpanded {
+            onExitExpanded(clickedInsideMenuBar)
+        } else {
+            dismiss(animated: false)
         }
     }
 
@@ -194,40 +211,26 @@ final class GlideBarPanelController {
         Date().timeIntervalSince(lastToggleTimestamp) > 0.22
     }
 
-    /// Presents or updates the strip with pixel-exact inline wallpaper matching (zero white box, zero chrome).
+    /// Presents or updates the strip using a precomputed `BarPanelLayout` in either Passive or Expanded mode.
     func present(
         state: GlideBarContentState,
+        layout: BarPanelLayout,
         geometry: ScreenMenuBarGeometry,
         settings: BarGlideSettings,
         backdropCapture: MenuBarBackdropCapture?,
-        leadingReservedWidth: CGFloat,
-        anchorAppKitX: CGFloat?,
+        isExpanded: Bool,
         resetScroll: Bool
     ) {
         lastToggleTimestamp = Date()
         showTooltips = settings.showHoverTooltips
         currentScreenFrame = geometry.appKitScreenFrame
-
-        let itemCount: Int
-        let contentWidthOverride: CGFloat?
-        switch state {
-        case .items(let tiles):
-            itemCount = tiles.count
-            contentWidthOverride = GlideBarContentState.totalContentWidth(for: tiles)
-        case .empty, .missingAccessibility:
-            itemCount = 0
-            contentWidthOverride = nil
-        }
-
-        let layout = BarLayoutCalculator.calculate(
-            itemCount: itemCount,
-            geometry: geometry,
-            placement: settings.barPlacement,
-            anchorAppKitX: anchorAppKitX,
-            maxWidthRatio: settings.maxBarWidthRatio,
-            leadingReservedWidth: leadingReservedWidth,
-            contentWidthOverride: contentWidthOverride
+        currentMenuBarAppKitRect = CGRect(
+            x: geometry.appKitScreenFrame.minX,
+            y: geometry.appKitScreenFrame.maxY - geometry.menuBarHeight,
+            width: geometry.appKitScreenFrame.width,
+            height: geometry.menuBarHeight
         )
+        isExpandedPresentation = isExpanded
 
         let wasVisible = panel.isVisible
         applySurfaceChrome(isInline: layout.isInlineInMenuBar, backdropCapture: backdropCapture)
@@ -254,13 +257,60 @@ final class GlideBarPanelController {
                     panel.animator().alphaValue = 1
                 }
             }
-            installDismissMonitors()
         } else {
             panel.orderFrontRegardless()
         }
 
-        panel.makeFirstResponder(stripView)
+        if isExpanded {
+            installDismissMonitors()
+            panel.makeFirstResponder(stripView)
+        } else {
+            removeDismissMonitors()
+        }
+
         onVisibilityChanged?(true, currentCGFrame)
+    }
+
+    /// Convenience overload computing layout internally (used for permission prompts or floating states).
+    func present(
+        state: GlideBarContentState,
+        geometry: ScreenMenuBarGeometry,
+        settings: BarGlideSettings,
+        backdropCapture: MenuBarBackdropCapture?,
+        leadingReservedWidth: CGFloat,
+        anchorAppKitX: CGFloat?,
+        resetScroll: Bool
+    ) {
+        let itemCount: Int
+        let contentWidthOverride: CGFloat?
+        switch state {
+        case .items(let tiles):
+            itemCount = tiles.count
+            contentWidthOverride = GlideBarContentState.totalContentWidth(for: tiles)
+        case .empty, .missingAccessibility:
+            itemCount = 0
+            contentWidthOverride = nil
+        }
+
+        let layout = BarLayoutCalculator.calculate(
+            itemCount: itemCount,
+            geometry: geometry,
+            placement: settings.barPlacement,
+            anchorAppKitX: anchorAppKitX,
+            maxWidthRatio: settings.maxBarWidthRatio,
+            leadingReservedWidth: leadingReservedWidth,
+            contentWidthOverride: contentWidthOverride
+        )
+
+        present(
+            state: state,
+            layout: layout,
+            geometry: geometry,
+            settings: settings,
+            backdropCapture: backdropCapture,
+            isExpanded: true,
+            resetScroll: resetScroll
+        )
     }
 
     func handleExternalScroll(_ sample: ScrollWheelSample) {
@@ -269,6 +319,7 @@ final class GlideBarPanelController {
     }
 
     func dismiss(animated: Bool) {
+        isExpandedPresentation = false
         guard panel.isVisible else { return }
         lastToggleTimestamp = Date()
         removeDismissMonitors()
@@ -359,10 +410,11 @@ final class GlideBarPanelController {
             matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self, self.panel.isVisible else { return }
+                guard let self, self.panel.isVisible, self.isExpandedPresentation else { return }
                 let mouseLocation = NSEvent.mouseLocation
                 if !self.panel.frame.insetBy(dx: -2, dy: -2).contains(mouseLocation) {
-                    self.dismiss(animated: false)
+                    let clickedMenuBar = self.currentMenuBarAppKitRect.insetBy(dx: -2, dy: -2).contains(mouseLocation)
+                    self.handleDismissRequest(clickedInsideMenuBar: clickedMenuBar)
                 }
             }
         }
@@ -370,7 +422,7 @@ final class GlideBarPanelController {
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             if event.keyCode == 53 { // Escape
                 MainActor.assumeIsolated {
-                    self?.dismiss(animated: false)
+                    self?.handleDismissRequest(clickedInsideMenuBar: false)
                 }
                 return nil
             }

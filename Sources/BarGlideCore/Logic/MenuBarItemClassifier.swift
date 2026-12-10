@@ -30,7 +30,7 @@ public enum MenuBarItemClassifier {
                bundleID == excludedBundle {
                 return false
             }
-            if item.axIdentifier == OverflowIndicatorInfo.knownIdentifier {
+            if OverflowIndicatorInfo.isOverflowIdentifier(item.axIdentifier) {
                 return false
             }
             if item.cgFrame != .zero {
@@ -44,9 +44,24 @@ public enum MenuBarItemClassifier {
         // 2. Deduplicate overlapping or repeated entries from MenuBarAgent and AXExtrasMenuBar.
         let deduplicated = deduplicate(filtered)
 
-        // 3. Classify placement and preferred position rank.
-        let classified = deduplicated.map { item -> ClassifiedMenuBarItem in
-            let placement = geometry.classifyPlacement(forCGFrame: item.cgFrame)
+        // 3. Detect macOS 27 collapsed/stacked overflow items (AssignCollapsedOverflowFramesPass):
+        //    When collapsed, MenuBarAgent stacks all hidden items right-aligned behind `menu-bar-overflow-indicator`
+        //    (`slotFrame.maxX ≈ overflow.maxX - 1`, which sits right of the notch!). Even when expanded, excess items
+        //    that don't fit left of the notch can still be stacked at identical `maxX`.
+        let stackedOverflowIndices = detectStackedOverflowIndices(in: deduplicated, geometry: geometry)
+
+        // 4. Classify placement and preferred position rank.
+        let classified = deduplicated.enumerated().map { index, item -> ClassifiedMenuBarItem in
+            let placement: MenuBarItemPlacement
+            if !geometry.isOnMenuBarRow(cgFrame: item.cgFrame) {
+                placement = .overflowed
+            } else if isCollapsedBehindOverflowIndicator(item.cgFrame, overflowIndicator: overflowIndicator) {
+                placement = .overflowed
+            } else if stackedOverflowIndices.contains(index) {
+                placement = .overflowed
+            } else {
+                placement = geometry.classifyPlacement(forCGFrame: item.cgFrame)
+            }
             let isPinned = pinnedIDs.contains(item.id)
             let rank = TrailingItemPositionsParser.rank(for: item, in: preferredPositions)
             return ClassifiedMenuBarItem(
@@ -94,7 +109,65 @@ public enum MenuBarItemClassifier {
         return result
     }
 
+    private static func isCollapsedBehindOverflowIndicator(
+        _ frame: CGRect,
+        overflowIndicator: OverflowIndicatorInfo?
+    ) -> Bool {
+        guard let overflow = overflowIndicator,
+              !overflow.isExpanded,
+              overflow.cgFrame.width >= 2,
+              frame.width >= 2 else {
+            return false
+        }
+        // Collapsed items parked by MenuBarAgent's `AssignCollapsedOverflowFramesPass` are right-aligned
+        // directly behind `menu-bar-overflow-indicator` (`maxX ≈ overflow.maxX - 1.0`), overlapping it horizontally.
+        // Live Activity pills sit cleanly to the LEFT (`maxX <= overflow.minX`), and visible right-of-notch items
+        // sit cleanly to the RIGHT (`minX >= overflow.maxX`).
+        return frame.maxX > overflow.cgFrame.minX + 2 && frame.minX < overflow.cgFrame.maxX + 3
+    }
+
+    private static func detectStackedOverflowIndices(
+        in items: [DiscoveredMenuBarItem],
+        geometry: ScreenMenuBarGeometry
+    ) -> Set<Int> {
+        var stacked: Set<Int> = []
+        guard items.count >= 2 else { return stacked }
+
+        for i in 0..<items.count {
+            let a = items[i].cgFrame
+            guard geometry.isOnMenuBarRow(cgFrame: a) else { continue }
+            for j in (i + 1)..<items.count {
+                let b = items[j].cgFrame
+                guard geometry.isOnMenuBarRow(cgFrame: b) else { continue }
+                guard abs(a.maxX - b.maxX) <= 3.0 else { continue }
+
+                let overlap = min(a.maxX, b.maxX) - max(a.minX, b.minX)
+                let narrower = min(a.width, b.width)
+                if narrower > 0 && overlap > narrower * 0.5 {
+                    stacked.insert(i)
+                    stacked.insert(j)
+                }
+            }
+        }
+        return stacked
+    }
+
     private static func matchesSameItem(_ lhs: DiscoveredMenuBarItem, _ rhs: DiscoveredMenuBarItem) -> Bool {
+        // Two distinct direct slots inside MenuBarAgent's AXWindow are NEVER duplicates of each other,
+        // even when collapsed/stacked at identical parked coordinates (e.g., 3 OneDrive accounts or stacked apps).
+        if let lhsSlot = lhs.agentSlotIndex, let rhsSlot = rhs.agentSlotIndex, lhsSlot != rhsSlot {
+            return false
+        }
+
+        // Two items owned by two different live app processes (neither being a generic MenuBarAgent wrapper)
+        // are distinct status items even if stacked at the exact same collapsed overflow coordinates.
+        let lhsIsAgentWrapper = lhs.bundleIdentifier == "com.apple.MenuBarAgent"
+        let rhsIsAgentWrapper = rhs.bundleIdentifier == "com.apple.MenuBarAgent"
+        if lhs.ownerPID > 0 && rhs.ownerPID > 0 && lhs.ownerPID != rhs.ownerPID
+            && !lhsIsAgentWrapper && !rhsIsAgentWrapper {
+            return false
+        }
+
         let lhsOnRow = isOnMenuBarRowFrame(lhs.cgFrame)
         let rhsOnRow = isOnMenuBarRowFrame(rhs.cgFrame)
 
@@ -222,7 +295,8 @@ public enum MenuBarItemClassifier {
             isSystemItem: primary.isSystemItem && secondary.isSystemItem,
             supportsPress: primary.supportsPress || secondary.supportsPress,
             supportsShowMenu: primary.supportsShowMenu || secondary.supportsShowMenu,
-            discoverySource: .merged
+            discoverySource: .merged,
+            agentSlotIndex: primary.agentSlotIndex ?? secondary.agentSlotIndex
         )
     }
 
@@ -247,6 +321,10 @@ public enum MenuBarItemClassifier {
             }
             if lhs.preferredOrderRank == nil && rhs.preferredOrderRank != nil {
                 return false
+            }
+
+            if let lSlot = lhs.item.agentSlotIndex, let rSlot = rhs.item.agentSlotIndex, lSlot != rSlot {
+                return lSlot < rSlot
             }
 
             let nameOrder = lhs.item.displayName.localizedCaseInsensitiveCompare(rhs.item.displayName)

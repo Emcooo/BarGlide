@@ -21,7 +21,10 @@ struct GlideBarTileModel {
         if isLiveCapture && image.size.width >= 10 {
             return min(180, max(18, ceil(image.size.width)))
         }
-        return 30
+        let slotWidth = classified.item.cgFrame.width
+        let naturalSlot: CGFloat = (slotWidth >= 14 && slotWidth <= 96) ? ceil(slotWidth) : 32
+        let imageNeed = ceil(image.size.width + 12)
+        return min(96, max(26, max(naturalSlot, imageNeed)))
     }
 }
 
@@ -74,6 +77,7 @@ final class GlideBarStripView: NSView {
     var onOpenSettings: (() -> Void)?
     var onQuitApp: (() -> Void)?
     var onRequestDismiss: (() -> Void)?
+    var onPromoteToExpanded: (() -> Void)?
 
     private let metrics: BarLayoutMetrics
     private let inlineTileSpacing: CGFloat = 0
@@ -240,6 +244,9 @@ final class GlideBarStripView: NSView {
             phase: ScrollGesturePhase(rawEventPhase: event.phase.rawValue),
             momentumPhase: ScrollGesturePhase(rawEventPhase: event.momentumPhase.rawValue)
         )
+        if ScrollInputMapper.shouldRevealBar(for: sample, settings: settings) {
+            onPromoteToExpanded?()
+        }
         applyScrollSample(sample)
     }
 
@@ -303,6 +310,7 @@ final class GlideBarStripView: NSView {
         let totalDx = abs(point.x - dragStartX)
 
         if !isDraggingStrip && totalDx >= dragThresholdPoints {
+            onPromoteToExpanded?()
             isDraggingStrip = true
             pressedIndex = nil
             hoveredIndex = nil
@@ -710,6 +718,16 @@ final class GlideBarStripView: NSView {
                 drawSize = CGSize(
                     width: (sourceSize.width * scale).rounded(),
                     height: (sourceSize.height * scale).rounded()
+                )
+            } else if tile.isTemplate && sourceSize.width > 0 && sourceSize.height > 0 {
+                // Render authentic monochrome menu bar template badges (e.g. `[DE]`, `↑ 37`, `34W/71°`, bundle status glyphs)
+                // at their natural 1:1 width without clamping wide text readouts down to 20pt.
+                let maxWidth = max(22, rect.width - 4)
+                let maxHeight = min(22, max(14, bounds.height - 6))
+                let scale = min(maxWidth / sourceSize.width, maxHeight / sourceSize.height, 1.0)
+                drawSize = CGSize(
+                    width: max(12, (sourceSize.width * scale).rounded()),
+                    height: max(12, (sourceSize.height * scale).rounded())
                 )
             } else if sourceSize.width > 0 && sourceSize.height > 0 {
                 let maxSide: CGFloat = 20

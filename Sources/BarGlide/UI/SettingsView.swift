@@ -40,6 +40,11 @@ private struct GeneralSettingsTab: View {
         Form {
             Section("Menüleisten-Steuerung (links neben der Notch)") {
                 Toggle(
+                    "Freien Platz links neben der Notch dauerhaft für weitere Icons nutzen",
+                    isOn: $coordinator.settings.alwaysShowInFreeLeftSpace
+                )
+
+                Toggle(
                     "An Apples nativen Überlauf-Pfeil («) andocken",
                     isOn: $coordinator.settings.attachToNativeOverflow
                 )

@@ -40,6 +40,9 @@ public enum BarFilterMode: String, Codable, CaseIterable, Hashable, Sendable {
 public struct BarGlideSettings: Codable, Equatable, Sendable {
     /// Automatically enhances Apple's native macOS 27 overflow (`«`) in place on the left of the notch.
     public var attachToNativeOverflow: Bool
+    /// Continuously displays overflow icons inside the unused menu bar space to the left of the notch
+    /// (without overlapping the active app's menus) and expands full-width on scroll or `<` click.
+    public var alwaysShowInFreeLeftSpace: Bool
     /// Enables opening and gliding the strip by scrolling directly in the top menu bar zone.
     public var enableMenuBarScrollTrigger: Bool
     /// Enables click-and-drag horizontal panning directly on the icons in the top bar.
@@ -69,6 +72,7 @@ public struct BarGlideSettings: Codable, Equatable, Sendable {
 
     public init(
         attachToNativeOverflow: Bool = true,
+        alwaysShowInFreeLeftSpace: Bool = true,
         enableMenuBarScrollTrigger: Bool = true,
         enableClickAndDragPanning: Bool = true,
         barPlacement: BarPlacement = .leftOfNotch,
@@ -84,6 +88,7 @@ public struct BarGlideSettings: Codable, Equatable, Sendable {
         maxBarWidthRatio: Double = 0.82
     ) {
         self.attachToNativeOverflow = attachToNativeOverflow
+        self.alwaysShowInFreeLeftSpace = alwaysShowInFreeLeftSpace
         self.enableMenuBarScrollTrigger = enableMenuBarScrollTrigger
         self.enableClickAndDragPanning = enableClickAndDragPanning
         self.barPlacement = barPlacement
@@ -102,6 +107,7 @@ public struct BarGlideSettings: Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.attachToNativeOverflow = try container.decodeIfPresent(Bool.self, forKey: .attachToNativeOverflow) ?? true
+        self.alwaysShowInFreeLeftSpace = try container.decodeIfPresent(Bool.self, forKey: .alwaysShowInFreeLeftSpace) ?? true
         self.enableMenuBarScrollTrigger = try container.decodeIfPresent(Bool.self, forKey: .enableMenuBarScrollTrigger) ?? true
         self.enableClickAndDragPanning = try container.decodeIfPresent(Bool.self, forKey: .enableClickAndDragPanning) ?? true
         self.barPlacement = try container.decodeIfPresent(BarPlacement.self, forKey: .barPlacement) ?? .leftOfNotch

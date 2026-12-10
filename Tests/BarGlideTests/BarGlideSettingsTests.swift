@@ -13,6 +13,7 @@ final class BarGlideSettingsTests: XCTestCase {
         // Default load when empty reflects seamless inline left-of-notch UX
         let initial = store.load()
         XCTAssertTrue(initial.attachToNativeOverflow)
+        XCTAssertTrue(initial.alwaysShowInFreeLeftSpace)
         XCTAssertTrue(initial.enableMenuBarScrollTrigger)
         XCTAssertTrue(initial.enableClickAndDragPanning)
         XCTAssertEqual(initial.barPlacement, .leftOfNotch)
@@ -22,6 +23,7 @@ final class BarGlideSettingsTests: XCTestCase {
 
         var modified = initial
         modified.attachToNativeOverflow = false
+        modified.alwaysShowInFreeLeftSpace = false
         modified.enableClickAndDragPanning = false
         modified.barPlacement = .belowMenuBar
         modified.filterMode = .allItems
@@ -36,6 +38,7 @@ final class BarGlideSettingsTests: XCTestCase {
 
         let reloaded = store.load()
         XCTAssertFalse(reloaded.attachToNativeOverflow)
+        XCTAssertFalse(reloaded.alwaysShowInFreeLeftSpace)
         XCTAssertFalse(reloaded.enableClickAndDragPanning)
         XCTAssertEqual(reloaded.barPlacement, .belowMenuBar)
         XCTAssertEqual(reloaded.filterMode, .allItems)
@@ -45,5 +48,10 @@ final class BarGlideSettingsTests: XCTestCase {
         XCTAssertEqual(reloaded.scrollSensitivity, 2.5, accuracy: 0.001)
         XCTAssertEqual(reloaded.maxBarWidthRatio, 0.35, accuracy: 0.001)
         XCTAssertTrue(reloaded.pinnedIDSet.contains(MenuBarItemID(rawValue: "com.example.app::id:main")))
+
+        // Backwards-compatible decoding when older JSON lacks `alwaysShowInFreeLeftSpace`
+        let legacyJSON = Data(#"{"attachToNativeOverflow":true}"#.utf8)
+        let decodedLegacy = try JSONDecoder().decode(BarGlideSettings.self, from: legacyJSON)
+        XCTAssertTrue(decodedLegacy.alwaysShowInFreeLeftSpace)
     }
 }

@@ -2,7 +2,7 @@
 
 **BarGlide** ist ein natives macOS-Werkzeug (ab macOS 27) für MacBooks mit Notch (und externe Bildschirme), das ausgeblendete Menüleisten-Icons in einer **flüssig horizontal scrollbaren Leiste** zugänglich macht.
 
-> **Status:** MVP-Umsetzung erstellt (siehe [Issue #1](https://github.com/Emcooo/BarGlide/issues/1)) — lokale Build-, Test- und Live-Prüfung auf macOS 27.3 über `./Scripts/verify-local.sh`.
+> **Status:** Lokale macOS-27.3-Prüfung bestanden (siehe [Issue #1](https://github.com/Emcooo/BarGlide/issues/1) und [PR #2](https://github.com/Emcooo/BarGlide/pull/2)) — Build, Unit-Tests und Installation über `./Scripts/install-and-run.sh`.
 
 ## Ziel & Verhalten
 
@@ -10,41 +10,36 @@ Seit macOS 27 verwaltet `com.apple.MenuBarAgent` Status-Icons zentral und verste
 
 **BarGlide** schließt genau diese Lücke — ohne zusätzliches Icon in der Menüleiste und ohne zweite schwebende Leiste darunter:
 - **Rechts von der Notch** bleiben die wichtigsten Icons dauerhaft sichtbar.
-- **Inline links neben der Notch** (`auxiliaryTopLeftArea`): Beim Klick auf Apples nativen Überlauf-Pfeil (`«`) oder beim direkten Scrollen in der oberen Menüleiste macht BarGlide die bestehende linke Leiste nahtlos horizontal scrollbar — ganz ohne Scrollbar (mit dezentem Rand-Fade).
+- **Inline links neben der Notch** (`auxiliaryTopLeftArea`):
+  - **Passiv im freien Platz:** Sobald rechts vom letzten Menüpunkt der aktiven App (`Ablage … Hilfe`) freier Platz vor der Notch ist, blendet BarGlide dort dauerhaft weitere ausgeblendete Icons nahtlos im originalen Apple-Menüleisten-Stil ein — ohne jemals App-Menüs zu verdecken.
+  - **Aufgeklappt auf voller linker Breite:** Beim Drehen am Mausrad, Wischen auf dem Trackpad, Ziehen mit der Maus oder Klick auf Apples nativen Überlauf-Pfeil (`«` / `menu-bar-overflow-indicator-expanded`) klappt die Leiste nahtlos bis rechts neben ` App-Name` auf, sodass alle versteckten Icons flüssig horizontal gescrollt werden können (ohne Scrollbar, mit sanftem Rand-Fade über dem echten Wallpaper).
 - **Mausrad (hoch/runter)** verschiebt die Icons flüssig **nach links und rechts** (120Hz-ProMotion-fähige `CADisplayLink`-Physik, 0 % Idle-Last im Ruhezustand).
 - **Trackpad (links/rechts wischen)** und **Klicken & Ziehen mit der Maus** verschieben die Icons 1:1 samt sanfter Trägheit und Rand-Rückprall.
-- **Kurzer Klick auf ein Icon** öffnet direkt das jeweilige App-Menü (`AXPress` / `AXShowMenu` mit sicherem Fallback); **Rechtsklick** bietet Direktaktionen (Sekundärmenü, Anpinnen, App in den Vordergrund, Einstellungen).
+- **Kurzer Klick auf ein Icon** öffnet direkt das jeweilige App-Menü (`AXPress` / `AXShowMenu` über den Button- und Slot-Handle mit sicherem Fallback); **Rechtsklick** bietet Direktaktionen (Sekundärmenü, Anpinnen, App in den Vordergrund, Einstellungen).
 - **Einstellungen jederzeit erreichbar:** Da BarGlide standardmäßig kein eigenes Menüleisten-Icon anlegt, öffnen ein erneuter Start von BarGlide (z. B. über Spotlight) oder ein Rechtsklick auf die Scroll-Leiste das Einstellungsfenster.
 
 ## Architektur
 
-- **`BarGlideCore`** (`Sources/BarGlideCore/`): Testbare Kernlogik für Koordinatenkonvertierung (AppKit ↔ CoreGraphics über mehrere Displays), Notch-Geometrie (`auxiliaryTopLeftArea` / `auxiliaryTopRightArea`), Inline-Layout-Berechnung, Retina-Crop-Rechtecke, `MenuBarItemClassifier` (mit strenger Deduplizierung gegen doppelte App-Einträge), `ScrollInputMapper`, `ScrollPhysicsEngine` (inkl. Drag-Trägheit), `TrailingItemPositionsParser` und System-Icon-Fallbacks.
+- **`BarGlideCore`** (`Sources/BarGlideCore/`): Testbare Kernlogik für Koordinatenkonvertierung (AppKit ↔ CoreGraphics über mehrere Displays), Notch-Geometrie (`auxiliaryTopLeftArea` / `auxiliaryTopRightArea`), Passiv- & Vollbreiten-Inline-Layout (`BarLayoutCalculator`), Retina-Crop-Rechtecke, `MenuBarItemClassifier` (inkl. Erkennung von macOS 27 `AssignCollapsedOverflowFramesPass`-Stapeln hinter `<` und `menu-bar-overflow-indicator-expanded`), `ScrollInputMapper`, `ScrollPhysicsEngine` (inkl. Drag-Trägheit), `TrailingItemPositionsParser` und System-Icon-Fallbacks.
 - **`BarGlide`** (`Sources/BarGlide/`): Native `LSUIElement`-App für macOS 27 mit:
-  - `MenuBarAXService`: Liest `com.apple.MenuBarAgent` (display-spezifisches Menüleisten-Fenster, ohne in `AXApplication`-Unterbäume abzusteigen) und `menu-bar-overflow-indicator` sowie parallel `AXExtrasMenuBar` aller laufenden Apps (mit 180 ms Messaging-Timeout, Lockscreen-Erkennung und Diagnose-Export).
-  - `MenuBarCaptureService`: Erfasst Retina-Ausschnitte der Icons sowie die exakte Menüleisten-Hintergrundfarbe über `ScreenCaptureKit` (`SCScreenshotManager.captureImage`) mit Request-Coalescing, Timeout-Schutz, In-Memory-Cache und App-Icon-/SF-Symbol-Fallbacks ohne Bildschirmaufnahme.
-  - `MenuBarScrollMonitor`: Schlanker `CGEventTap` für `.scrollWheel` und Pass-through-`.leftMouseUp` im Menüleisten-Bereich (erkennt Apples nativen `«`-Überlauf) mit automatischer Wiederaktivierung nach Timeout.
-  - `GlideBarPanelController` & `GlideBarStripView`: Randloses Inline-Panel bündig in der Menüleiste links neben der Notch (keine Scrollbar, nahtloser Hintergrund, Maus-Ziehen, Mausrad/Trackpad, Hover-Tooltips, Tastaturnavigation `←`/`→`/`⏎`/`Esc`).
-  - `SettingsView`: Einstellungen für nativen Überlauf, Maus-Ziehen, Scroll-Verhalten, Icon-/Notch-Übersicht inkl. 1-Klick-Diagnose, Anmeldeobjekt (`SMAppService`) und Berechtigungs-Assistent.
-- **`BarGlideTests`** (`Tests/BarGlideTests/`): Umfassende Unit-Tests für alle Kernmodule und Edge Cases.
+  - `MenuBarAXService`: Liest die direkten Slots aus `com.apple.MenuBarAgent` für das aktive Display (authoritative Quelle auf macOS 27, ohne in `AXApplication`-Unterbäume abzusteigen und ohne deaktivierte Apps aus `AXExtrasMenuBar` einzuschleusen), erkennt `menu-bar-overflow-indicator` sowie `menu-bar-overflow-indicator-expanded` und misst sowohl ` + App-Name` als auch die gesamte Menübreite der aktiven App.
+  - `MenuBarCaptureService` & `MenuBarTemplateIconResolver`: Erfasst den exakten 1:1-Wallpaper-Hintergrund (`windowLayer < 0`) sowie native transparente Menüleisten-Glyphen direkt aus Window Servers `"Menubar"`-Ebene (`layer 24`) per `ScreenCaptureKit`; für noch eingeklappte Überlauf-Icons werden authentische einfarbige Menüleisten-Template-Glyphen (aus App-Bundle-Status-Assets, SF Symbols und kompakten Status-Anzeigen) gerendert statt bunter Dock-Icons.
+  - `MenuBarScrollMonitor`: Schlanker `CGEventTap` für `.scrollWheel` und Pass-through-`.leftMouseUp` im Menüleisten-Bereich mit automatischer Wiederaktivierung nach Timeout.
+  - `GlideBarPanelController` & `GlideBarStripView`: Randloses Inline-Panel bündig in der Menüleiste links neben der Notch (Passiv-Modus ohne Fokus-Verlust + Vollbreiten-Modus beim Scrollen/Ziehen/`<`-Klick, Hover-Tooltips, Tastaturnavigation `←`/`→`/`⏎`/`Esc`).
+  - `SettingsView`: Einstellungen für freien Platz links der Notch, nativen Überlauf, Maus-Ziehen, Scroll-Verhalten, Icon-/Notch-Übersicht inkl. 1-Klick-Diagnose, Anmeldeobjekt (`SMAppService`) und Berechtigungs-Assistent.
+- **`BarGlideTests`** (`Tests/BarGlideTests/`): Umfassende Unit-Tests für alle Kernmodule und macOS-27-Edge-Cases.
 
-## Lokal bauen & testen (macOS 27.3)
+## Lokal bauen, testen & installieren (macOS 27.3)
 
 Voraussetzungen: macOS 27+, Xcode 27+, `xcodegen`.
 
 ```bash
-chmod +x Scripts/verify-local.sh
-./Scripts/verify-local.sh
+chmod +x Scripts/verify-local.sh Scripts/install-and-run.sh
+./Scripts/verify-local.sh      # Projekt erzeugen, bauen & alle Unit-Tests ausführen
+./Scripts/install-and-run.sh   # zusätzlich nach /Applications/BarGlide.app installieren, stabil signieren & starten
 ```
 
-Oder einzeln:
-
-```bash
-xcodegen generate
-xcodebuild -project BarGlide.xcodeproj -scheme BarGlide -configuration Debug -destination "platform=macOS" build
-xcodebuild -project BarGlide.xcodeproj -scheme BarGlide -configuration Debug -destination "platform=macOS" test
-```
-
-> **Hinweis zur Signatur & Berechtigungen (TCC):** Standardmäßig verwendet `project.yml` Ad-hoc-Signierung (`CODE_SIGN_IDENTITY: "-"`), damit lokale CLI-Builds ohne Team-ID direkt durchlaufen. Um die macOS-Freigaben (*Bedienungshilfen* und *Bildschirmaufnahme*) über mehrere Rebuilds hinweg stabil zu behalten, empfiehlt sich lokal in Xcode eine feste eigene Code-Signing-Identität (z. B. ein lokales Zertifikat aus der Schlüsselbundverwaltung oder Apple Development).
+> **Hinweis zur Signatur & Berechtigungen (TCC):** `project.yml` nutzt für generische CLI-Builds Ad-hoc-Signierung (`CODE_SIGN_IDENTITY: "-"`). `Scripts/install-and-run.sh` signiert `/Applications/BarGlide.app` automatisch mit einer vorhandenen lokalen *Apple Development*-Identität aus dem Schlüsselbund, sodass die macOS-Freigaben (*Bedienungshilfen* und *Bildschirmaufnahme*) über spätere Updates hinweg stabil erhalten bleiben.
 
 ## Berechtigungen
 

@@ -121,4 +121,49 @@ final class BarLayoutCalculatorTests: XCTestCase {
         XCTAssertEqual(layout.appKitFrame.maxX, leftArea.maxX, accuracy: 0.5)
         XCTAssertEqual(layout.appKitFrame.height, leftArea.height, accuracy: 0.5)
     }
+
+    func testPassiveInlineReturnsNilWhenAppMenusLeaveInsufficientSpaceBeforeNotch() {
+        let geometry = notchedGeometry()
+        // Safari menus reach x=653, leaving only 10pt before notch at 663 -> must NOT overlap app menus!
+        let layout = BarLayoutCalculator.calculatePassiveInline(
+            itemCount: 12,
+            geometry: geometry,
+            fullMenusReservedWidth: 653
+        )
+        XCTAssertNil(layout)
+    }
+
+    func testPassiveInlineRightAlignsFlushToNotchWhenFreeSpaceExists() throws {
+        let geometry = notchedGeometry()
+        let leftArea = try XCTUnwrap(geometry.appKitLeftOfNotchRect)
+        // Finder/Claude menus end at 420 -> 243pt free before notch at 663.
+        let layout = try XCTUnwrap(
+            BarLayoutCalculator.calculatePassiveInline(
+                itemCount: 12,
+                geometry: geometry,
+                fullMenusReservedWidth: 420,
+                contentWidthOverride: 480
+            )
+        )
+
+        XCTAssertEqual(layout.effectivePlacement, .leftOfNotch)
+        XCTAssertTrue(layout.isInlineInMenuBar)
+        XCTAssertTrue(layout.isScrollable)
+        XCTAssertEqual(layout.appKitFrame.minX, leftArea.minX + 420, accuracy: 0.5)
+        XCTAssertEqual(layout.appKitFrame.maxX, leftArea.maxX, accuracy: 0.5)
+        XCTAssertEqual(layout.appKitFrame.width, 243, accuracy: 0.5)
+
+        // When fewer icons need less than available width, strip shrinks and stays flush right next to notch.
+        let compactLayout = try XCTUnwrap(
+            BarLayoutCalculator.calculatePassiveInline(
+                itemCount: 3,
+                geometry: geometry,
+                fullMenusReservedWidth: 420,
+                contentWidthOverride: 110
+            )
+        )
+        XCTAssertEqual(compactLayout.appKitFrame.width, 110, accuracy: 0.5)
+        XCTAssertEqual(compactLayout.appKitFrame.maxX, leftArea.maxX, accuracy: 0.5)
+        XCTAssertFalse(compactLayout.isScrollable)
+    }
 }

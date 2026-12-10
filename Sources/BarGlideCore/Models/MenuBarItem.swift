@@ -74,6 +74,8 @@ public struct DiscoveredMenuBarItem: Hashable, Sendable {
     public let supportsPress: Bool
     public let supportsShowMenu: Bool
     public let discoverySource: MenuBarDiscoverySource
+    /// Direct child slot index inside `com.apple.MenuBarAgent`'s menu bar `AXWindow`, when discovered there.
+    public let agentSlotIndex: Int?
 
     public init(
         id: MenuBarItemID,
@@ -87,7 +89,8 @@ public struct DiscoveredMenuBarItem: Hashable, Sendable {
         isSystemItem: Bool,
         supportsPress: Bool,
         supportsShowMenu: Bool,
-        discoverySource: MenuBarDiscoverySource
+        discoverySource: MenuBarDiscoverySource,
+        agentSlotIndex: Int? = nil
     ) {
         self.id = id
         self.ownerPID = ownerPID
@@ -101,6 +104,7 @@ public struct DiscoveredMenuBarItem: Hashable, Sendable {
         self.supportsPress = supportsPress
         self.supportsShowMenu = supportsShowMenu
         self.discoverySource = discoverySource
+        self.agentSlotIndex = agentSlotIndex
     }
 
     /// Human-readable label shown in hover tooltips and Settings.
@@ -149,9 +153,11 @@ public struct DiscoveredMenuBarItem: Hashable, Sendable {
     }
 }
 
-/// Information about macOS 27's native `menu-bar-overflow-indicator` (`«`) button.
+/// Information about macOS 27's native `menu-bar-overflow-indicator` (`«` / `»`) button.
 public struct OverflowIndicatorInfo: Hashable, Sendable {
-    public static let knownIdentifier = "menu-bar-overflow-indicator"
+    public static let collapsedIdentifier = "menu-bar-overflow-indicator"
+    public static let expandedIdentifier = "menu-bar-overflow-indicator-expanded"
+    public static let knownIdentifier = collapsedIdentifier
 
     public let cgFrame: CGRect
     public let axDescription: String?
@@ -161,6 +167,18 @@ public struct OverflowIndicatorInfo: Hashable, Sendable {
         self.cgFrame = cgFrame
         self.axDescription = axDescription
         self.isExpanded = isExpanded
+    }
+
+    public static func isOverflowIdentifier(_ identifier: String?) -> Bool {
+        guard let identifier else { return false }
+        return identifier == collapsedIdentifier || identifier == expandedIdentifier
+    }
+
+    public static func inferExpanded(identifier: String?, description: String?) -> Bool {
+        if identifier == expandedIdentifier {
+            return true
+        }
+        return inferExpanded(fromDescription: description)
     }
 
     public static func inferExpanded(fromDescription description: String?) -> Bool {

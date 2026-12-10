@@ -325,4 +325,165 @@ final class MenuBarItemClassifierTests: XCTestCase {
 
         XCTAssertEqual(snapshot.scrollableItems.count, 3)
     }
+
+    func testOverflowIndicatorRecognizesCollapsedAndExpandedMacOS27Identifiers() {
+        XCTAssertTrue(OverflowIndicatorInfo.isOverflowIdentifier("menu-bar-overflow-indicator"))
+        XCTAssertTrue(OverflowIndicatorInfo.isOverflowIdentifier("menu-bar-overflow-indicator-expanded"))
+        XCTAssertFalse(OverflowIndicatorInfo.isOverflowIdentifier("com.apple.menuextra.clock"))
+
+        XCTAssertFalse(
+            OverflowIndicatorInfo.inferExpanded(
+                identifier: "menu-bar-overflow-indicator",
+                description: "Ausgeblendete Menüleistenobjekte einblenden"
+            )
+        )
+        XCTAssertTrue(
+            OverflowIndicatorInfo.inferExpanded(
+                identifier: "menu-bar-overflow-indicator-expanded",
+                description: nil
+            )
+        )
+    }
+
+    func testClassifiesMacOS27CollapsedOverflowStackRightOfNotchWithoutDroppingItems() {
+        let geometry = notchedGeometry()
+        let overflowInfo = OverflowIndicatorInfo(
+            cgFrame: CGRect(x: 987.5, y: 1.0, width: 18.0, height: 30.0),
+            axDescription: "Ausgeblendete Menüleistenobjekte einblenden",
+            isExpanded: false
+        )
+
+        // 13 collapsed items parked by MenuBarAgent's AssignCollapsedOverflowFramesPass at maxX = 1004.5
+        // (including 3 separate OneDrive PIDs and narrow iStat slots) + expanded indicator item to exclude.
+        let collapsedSpecs: [(slot: Int, pid: Int32, bundle: String, name: String, width: CGFloat)] = [
+            (0, 77614, "com.google.drivefs", "Google Drive", 32),
+            (1, 1575, "com.microsoft.OneDrive", "OneDrive", 36),
+            (2, 1570, "com.microsoft.OneDrive", "OneDrive", 36),
+            (3, 1043, "com.microsoft.OneDrive", "OneDrive", 36),
+            (4, 780, "com.knollsoft.Rectangle", "Rectangle", 38),
+            (5, 796, "com.mrrockysl.muro", "Muro", 38),
+            (6, 812, "app.updatest.Updatest", "Updatest", 50),
+            (7, 13062, "io.tailscale.ipn.macos", "Tailscale", 38),
+            (8, 801, "com.bbilous.Mouse-Jiggler-Pro", "Mouse Jiggler", 38),
+            (9, 955, "com.apple.TextInputMenuAgent", "TextInputMenuAgent", 44),
+            (10, 929, "com.bjango.istatmenus.status", "iStat Menus Menubar", 29),
+            (11, 785, "com.steipete.codexbar", "CodexBar", 62),
+            (12, 929, "com.bjango.istatmenus.status", "iStat Menus Menubar", 17)
+        ]
+
+        var rawItems: [DiscoveredMenuBarItem] = collapsedSpecs.map { spec in
+            DiscoveredMenuBarItem(
+                id: MenuBarItemID(
+                    bundleIdentifier: spec.bundle,
+                    ownerName: spec.name,
+                    axIdentifier: "slot-\(spec.slot)",
+                    title: spec.name,
+                    occurrenceIndex: spec.slot
+                ),
+                ownerPID: spec.pid,
+                bundleIdentifier: spec.bundle,
+                ownerName: spec.name,
+                title: spec.name,
+                axDescription: spec.name,
+                axIdentifier: "slot-\(spec.slot)",
+                cgFrame: CGRect(x: 1004.5 - spec.width, y: 0, width: spec.width, height: 33),
+                isSystemItem: false,
+                supportsPress: true,
+                supportsShowMenu: false,
+                discoverySource: .menuBarAgent,
+                agentSlotIndex: spec.slot
+            )
+        }
+
+        // Live Activity pill sits cleanly to the LEFT of `<` (923.5..972.5) and IS visible right of the notch.
+        rawItems.append(
+            DiscoveredMenuBarItem(
+                id: MenuBarItemID(bundleIdentifier: "com.apple.MenuBarAgent", ownerName: "System", axIdentifier: "live-activity-pill-ax", title: nil),
+                ownerPID: 661,
+                bundleIdentifier: "com.apple.MenuBarAgent",
+                ownerName: "System",
+                title: nil,
+                axDescription: "Umgehen von Schutzfunktionen",
+                axIdentifier: "live-activity-pill-ax",
+                cgFrame: CGRect(x: 923.5, y: 4.5, width: 49, height: 24),
+                isSystemItem: true,
+                supportsPress: true,
+                supportsShowMenu: false,
+                discoverySource: .menuBarAgent,
+                agentSlotIndex: 13
+            )
+        )
+
+        // Visible items cleanly to the RIGHT of `<` (1012.5..1492).
+        rawItems.append(
+            DiscoveredMenuBarItem(
+                id: MenuBarItemID(bundleIdentifier: "org.p0deje.Maccy", ownerName: "Maccy", axIdentifier: nil, title: nil),
+                ownerPID: 793,
+                bundleIdentifier: "org.p0deje.Maccy",
+                ownerName: "Maccy",
+                title: nil,
+                axDescription: "Maccy",
+                axIdentifier: nil,
+                cgFrame: CGRect(x: 1060.5, y: 0, width: 32, height: 33),
+                isSystemItem: false,
+                supportsPress: true,
+                supportsShowMenu: false,
+                discoverySource: .menuBarAgent,
+                agentSlotIndex: 20
+            )
+        )
+        rawItems.append(
+            DiscoveredMenuBarItem(
+                id: MenuBarItemID(bundleIdentifier: "com.apple.MenuBarAgent", ownerName: "Uhr", axIdentifier: "com.apple.menuextra.clock", title: nil),
+                ownerPID: 661,
+                bundleIdentifier: "com.apple.MenuBarAgent",
+                ownerName: "Uhr",
+                title: nil,
+                axDescription: "Uhr",
+                axIdentifier: "com.apple.menuextra.clock",
+                cgFrame: CGRect(x: 1435.5, y: 0, width: 56.5, height: 33),
+                isSystemItem: true,
+                supportsPress: true,
+                supportsShowMenu: true,
+                discoverySource: .menuBarAgent,
+                agentSlotIndex: 17
+            )
+        )
+
+        // Expanded overflow button item must also be excluded if accidentally emitted.
+        rawItems.append(
+            DiscoveredMenuBarItem(
+                id: MenuBarItemID(bundleIdentifier: "com.apple.MenuBarAgent", ownerName: "System", axIdentifier: OverflowIndicatorInfo.expandedIdentifier, title: nil),
+                ownerPID: 661,
+                bundleIdentifier: "com.apple.MenuBarAgent",
+                ownerName: "System",
+                title: nil,
+                axDescription: "Ausgeblendete Menüleistenobjekte ausblenden",
+                axIdentifier: OverflowIndicatorInfo.expandedIdentifier,
+                cgFrame: CGRect(x: 987.5, y: 1, width: 18, height: 30),
+                isSystemItem: true,
+                supportsPress: true,
+                supportsShowMenu: false,
+                discoverySource: .menuBarAgent,
+                agentSlotIndex: 24
+            )
+        )
+
+        let snapshot = MenuBarItemClassifier.classify(
+            rawItems: rawItems,
+            geometry: geometry,
+            overflowIndicator: overflowInfo,
+            pinnedIDs: [],
+            preferredPositions: [:]
+        )
+
+        XCTAssertEqual(snapshot.scrollableItems.count, 13)
+        XCTAssertTrue(snapshot.scrollableItems.allSatisfy { $0.placement == .overflowed && !$0.isCapturableOnBar })
+        XCTAssertEqual(snapshot.scrollableItems.filter { $0.item.bundleIdentifier == "com.microsoft.OneDrive" }.count, 3)
+
+        XCTAssertEqual(snapshot.visibleRightOfNotchItems.count, 3)
+        XCTAssertTrue(snapshot.visibleRightOfNotchItems.contains { $0.item.axIdentifier == "live-activity-pill-ax" })
+        XCTAssertTrue(snapshot.visibleRightOfNotchItems.contains { $0.item.ownerName == "Maccy" })
+        XCTAssertTrue(snapshot.visibleRightOfNotchItems.contains { $0.item.axIdentifier == "com.apple.menuextra.clock" })
+    }
 }

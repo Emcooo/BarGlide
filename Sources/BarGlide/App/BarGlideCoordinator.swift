@@ -29,8 +29,8 @@ final class BarGlideCoordinator {
             settingsStore.save(settings)
             syncStatusBarItemVisibility()
             syncScrollMonitor()
-            if panelController.isPresented, let activeSnapshot = latestSnapshot {
-                renderPanel(using: activeSnapshot, anchorAppKitX: lastAnchorX, resetScroll: false)
+            if let activeSnapshot = latestSnapshot {
+                renderCurrentMode(using: activeSnapshot, anchorAppKitX: lastAnchorX, resetScroll: false)
             }
         }
     }
@@ -57,13 +57,18 @@ final class BarGlideCoordinator {
     private var settingsWindowController: SettingsWindowController?
 
     private var cachedHandles: [MenuBarItemID: UncheckedAXElement] = [:]
+    private var cachedSlotFallbackHandles: [MenuBarItemID: UncheckedAXElement] = [:]
+    private var cachedOverflowElement: UncheckedAXElement?
     private var cachedIcons: [MenuBarItemID: CapturedIconPayload] = [:]
     private var cachedBackdrop: MenuBarBackdropCapture?
-    private var lastLeadingReservedWidth: CGFloat = 170
+    private var compactLeadingReservedWidth: CGFloat = 140
+    private var fullMenusLeadingReservedWidth: CGFloat = 460
+    private var isExpandedInlineMode: Bool = false
     private var lastAnchorX: CGFloat?
     private var activeRefreshTask: Task<Void, Never>?
     private var overflowProbeTask: Task<Void, Never>?
     private var screenChangeDebounceTask: Task<Void, Never>?
+    private var appActivationDebounceTask: Task<Void, Never>?
     private var defaultNotificationObservers: [NSObjectProtocol] = []
     private var workspaceNotificationObservers: [NSObjectProtocol] = []
     private var distributedObservers: [NSObjectProtocol] = []
@@ -109,6 +114,9 @@ final class BarGlideCoordinator {
         overflowProbeTask = nil
         screenChangeDebounceTask?.cancel()
         screenChangeDebounceTask = nil
+        appActivationDebounceTask?.cancel()
+        appActivationDebounceTask = nil
+        isExpandedInlineMode = false
         permissions.stopPolling()
         panelController.dismiss(animated: false)
         scrollMonitor?.stop()
@@ -122,8 +130,8 @@ final class BarGlideCoordinator {
     func toggleBarFromStatusItem() {
         guard panelController.canToggleNow() else { return }
 
-        if panelController.isPresented {
-            panelController.dismiss(animated: false)
+        if isExpandedInlineMode && panelController.isPresented {
+            exitExpandedMode(collapseNativeOverflow: true)
             return
         }
 
@@ -132,7 +140,7 @@ final class BarGlideCoordinator {
         let anchorX = statusBarController?.anchorAppKitCenterX()
             ?? NSEvent.mouseLocation.x
 
-        presentBar(on: geometry, anchorAppKitX: anchorX, initialScrollSample: nil)
+        presentExpandedBar(on: geometry, anchorAppKitX: anchorX, initialScrollSample: nil, allowEmptyBanner: true)
     }
 
     func openSettings(tab: SettingsTab = .general) {
@@ -189,13 +197,17 @@ final class BarGlideCoordinator {
 
     func triggerItemFromSettings(_ item: ClassifiedMenuBarItem) {
         let handle = cachedHandles[item.id]
+        let slotFallback = cachedSlotFallbackHandles[item.id]
         let overflow = latestSnapshot?.overflowIndicator
+        let overflowElement = cachedOverflowElement
         Task { [weak self] in
             guard let self else { return }
             _ = await self.actionExecutor.triggerPrimaryAction(
                 for: item,
                 cachedHandle: handle,
-                overflowIndicator: overflow
+                slotFallbackHandle: slotFallback,
+                overflowIndicator: overflow,
+                overflowElement: overflowElement
             )
         }
     }
@@ -241,15 +253,22 @@ final class BarGlideCoordinator {
         isMenuBarAgentDetected = scanResult.isMenuBarAgentRunning
 
         if scanResult.isSessionLocked {
+            isExpandedInlineMode = false
             panelController.dismiss(animated: false)
             return
         }
 
-        if let appTitleEndX = await axService.measureFrontmostAppTitleEndCGX(forDisplayCGFrame: geometry.cgScreenFrame) {
-            lastLeadingReservedWidth = max(0, appTitleEndX - geometry.cgScreenFrame.minX)
+        if let menuBounds = await axService.measureFrontmostAppMenuBounds(
+            forDisplayCGFrame: geometry.cgScreenFrame,
+            notchMinCGX: geometry.cgNotchRect?.minX
+        ) {
+            compactLeadingReservedWidth = max(0, menuBounds.compactTitleEndCGX - geometry.cgScreenFrame.minX)
+            fullMenusLeadingReservedWidth = max(0, menuBounds.fullMenusEndCGX - geometry.cgScreenFrame.minX)
         }
 
         cachedHandles = scanResult.elementHandles
+        cachedSlotFallbackHandles = scanResult.slotFallbackHandles
+        cachedOverflowElement = scanResult.overflowElement
         let preferredPositions = positionPreferences.readPreferredPositions()
 
         let snapshot = MenuBarItemClassifier.classify(
@@ -263,28 +282,25 @@ final class BarGlideCoordinator {
         )
         latestSnapshot = snapshot
 
-        let stripCGFrame = computeInlineStripCGFrame(
+        let expandedStripCGFrame = computeExpandedStripCGFrame(
             for: geometry,
-            leadingReservedWidth: lastLeadingReservedWidth
+            leadingReservedWidth: compactLeadingReservedWidth
         )
 
         let quickCached = await captureService.cachedIcons(for: snapshot.allItems)
         for (id, payload) in quickCached {
             cachedIcons[id] = payload
         }
-        if let backdrop = await captureService.cachedBackdropCapture(),
-           backdrop.matches(stripCGFrame: stripCGFrame) {
+        if let backdrop = await captureService.cachedBackdropCapture() {
             cachedBackdrop = backdrop
         }
-        if panelController.isPresented {
-            renderPanel(using: snapshot, anchorAppKitX: lastAnchorX, resetScroll: false)
-        }
+        renderCurrentMode(using: snapshot, anchorAppKitX: lastAnchorX, resetScroll: false)
 
         if captureLiveIcons && permissions.hasScreenRecordingPermission {
             let request = IconCaptureRequest(
                 displayCGFrame: geometry.cgScreenFrame,
                 menuBarCGFrame: geometry.cgMenuBarRect,
-                stripCGFrame: stripCGFrame,
+                stripCGFrame: expandedStripCGFrame,
                 backingScaleFactor: geometry.backingScaleFactor,
                 items: snapshot.allItems
             )
@@ -295,15 +311,15 @@ final class BarGlideCoordinator {
             if let backdrop = captureOutput.backdropCapture {
                 cachedBackdrop = backdrop
             }
-            if panelController.isPresented, let currentSnapshot = latestSnapshot {
-                renderPanel(using: currentSnapshot, anchorAppKitX: lastAnchorX, resetScroll: false)
+            if let currentSnapshot = latestSnapshot {
+                renderCurrentMode(using: currentSnapshot, anchorAppKitX: lastAnchorX, resetScroll: false)
             }
         }
     }
 
     // MARK: - Presentation, Scroll & Native Overflow Handling
 
-    private func computeInlineStripCGFrame(
+    private func computeExpandedStripCGFrame(
         for geometry: ScreenMenuBarGeometry,
         leadingReservedWidth: CGFloat
     ) -> CGRect {
@@ -316,10 +332,11 @@ final class BarGlideCoordinator {
         return ScreenGeometryProvider.coordinateConverter().appKitToCG(rect: layout.appKitFrame)
     }
 
-    private func presentBar(
+    private func presentExpandedBar(
         on geometry: ScreenMenuBarGeometry?,
         anchorAppKitX: CGFloat?,
-        initialScrollSample: ScrollWheelSample?
+        initialScrollSample: ScrollWheelSample?,
+        allowEmptyBanner: Bool = false
     ) {
         permissions.refreshStatus()
         guard let targetGeometry = geometry ?? ScreenGeometryProvider.allGeometries().first else {
@@ -328,39 +345,32 @@ final class BarGlideCoordinator {
         lastAnchorX = anchorAppKitX
 
         guard permissions.hasAccessibilityPermission else {
+            isExpandedInlineMode = true
             panelController.present(
                 state: .missingAccessibility,
                 geometry: targetGeometry,
                 settings: settings,
                 backdropCapture: cachedBackdrop,
-                leadingReservedWidth: lastLeadingReservedWidth,
+                leadingReservedWidth: compactLeadingReservedWidth,
                 anchorAppKitX: anchorAppKitX,
                 resetScroll: true
             )
             return
         }
 
-        let expectedStripFrame = computeInlineStripCGFrame(
-            for: targetGeometry,
-            leadingReservedWidth: lastLeadingReservedWidth
-        )
-        let hasMatchingBackdrop = cachedBackdrop?.matches(stripCGFrame: expectedStripFrame) == true
-        let hasLiveCapturesForSnapshot: Bool = {
-            guard let snapshot = latestSnapshot else { return false }
-            let capturableBarItems = snapshot.itemsForBar(filterMode: settings.filterMode).filter { $0.isCapturableOnBar }
-            guard !capturableBarItems.isEmpty else { return true }
-            return capturableBarItems.contains { cachedIcons[$0.id] != nil }
-        }()
-        let canPresentImmediately = (latestSnapshot?.displayID == targetGeometry.displayID)
-            && (!permissions.hasScreenRecordingPermission
-                || (hasMatchingBackdrop && hasLiveCapturesForSnapshot)
-                || settings.barPlacement == .belowMenuBar)
+        let wasExpanded = isExpandedInlineMode
+        isExpandedInlineMode = true
 
-        if canPresentImmediately, let snapshot = latestSnapshot {
+        if let snapshot = latestSnapshot, snapshot.displayID == targetGeometry.displayID {
             let barItems = snapshot.itemsForBar(filterMode: settings.filterMode)
-            if !barItems.isEmpty || initialScrollSample == nil {
-                renderPanel(using: snapshot, anchorAppKitX: anchorAppKitX, resetScroll: true)
-                if let initialScrollSample {
+            if !barItems.isEmpty || allowEmptyBanner {
+                renderCurrentMode(
+                    using: snapshot,
+                    anchorAppKitX: anchorAppKitX,
+                    resetScroll: !wasExpanded && !panelController.isPresented,
+                    allowEmptyBanner: allowEmptyBanner
+                )
+                if let initialScrollSample, panelController.isPresented {
                     panelController.handleExternalScroll(initialScrollSample)
                 }
             }
@@ -372,60 +382,158 @@ final class BarGlideCoordinator {
             await self.refreshInventory(targetGeometry: targetGeometry, captureLiveIcons: true)
             guard !Task.isCancelled, let snapshot = self.latestSnapshot else { return }
             let barItems = snapshot.itemsForBar(filterMode: self.settings.filterMode)
-            guard !barItems.isEmpty || initialScrollSample == nil else { return }
+            guard !barItems.isEmpty || allowEmptyBanner else {
+                self.isExpandedInlineMode = false
+                self.panelController.dismiss(animated: false)
+                return
+            }
 
             let wasPresented = self.panelController.isPresented
-            self.renderPanel(using: snapshot, anchorAppKitX: anchorAppKitX, resetScroll: !wasPresented)
+            self.renderCurrentMode(
+                using: snapshot,
+                anchorAppKitX: anchorAppKitX,
+                resetScroll: !wasPresented,
+                allowEmptyBanner: allowEmptyBanner
+            )
             if let initialScrollSample, self.panelController.isPresented {
                 self.panelController.handleExternalScroll(initialScrollSample)
             }
         }
     }
 
-    private func renderPanel(
-        using snapshot: DisplayMenuBarSnapshot,
-        anchorAppKitX: CGFloat?,
-        resetScroll: Bool
-    ) {
-        let barItems = snapshot.itemsForBar(filterMode: settings.filterMode)
-        let state: GlideBarContentState
+    private func exitExpandedMode(collapseNativeOverflow: Bool) {
+        isExpandedInlineMode = false
 
-        if barItems.isEmpty {
-            state = .empty(totalVisibleCount: snapshot.visibleRightOfNotchItems.count)
-        } else {
-            let tiles = barItems.map { classified -> GlideBarTileModel in
-                let rendered = MenuBarIconRenderer.image(for: classified, capturedPayloads: cachedIcons)
-                return GlideBarTileModel(
-                    classified: classified,
-                    image: rendered.image,
-                    isTemplate: rendered.isTemplate,
-                    isLiveCapture: rendered.isLiveCapture
-                )
+        if collapseNativeOverflow {
+            let targetDisplay = latestSnapshot?.geometry.cgScreenFrame
+            Task { [weak self] in
+                guard let self else { return }
+                if let probed = await self.axService.probeOverflowIndicatorWithElement(forDisplayCGFrame: targetDisplay),
+                   probed.info.isExpanded {
+                    _ = self.actionExecutor.pressOverflowIndicator(probed.element)
+                }
             }
-            state = .items(tiles)
         }
 
-        let expectedStripFrame = computeInlineStripCGFrame(
-            for: snapshot.geometry,
-            leadingReservedWidth: lastLeadingReservedWidth
-        )
-        let matchedBackdrop = (cachedBackdrop?.matches(stripCGFrame: expectedStripFrame) == true)
-            ? cachedBackdrop
-            : nil
+        if let snapshot = latestSnapshot {
+            renderCurrentMode(using: snapshot, anchorAppKitX: nil, resetScroll: true)
+        } else {
+            panelController.dismiss(animated: false)
+        }
+    }
+
+    private func renderCurrentMode(
+        using snapshot: DisplayMenuBarSnapshot,
+        anchorAppKitX: CGFloat?,
+        resetScroll: Bool,
+        allowEmptyBanner: Bool = false
+    ) {
+        let barItems = snapshot.itemsForBar(filterMode: settings.filterMode)
+
+        if isExpandedInlineMode {
+            if barItems.isEmpty {
+                if allowEmptyBanner {
+                    let layout = BarLayoutCalculator.calculate(
+                        itemCount: 0,
+                        geometry: snapshot.geometry,
+                        placement: settings.barPlacement,
+                        anchorAppKitX: anchorAppKitX,
+                        maxWidthRatio: settings.maxBarWidthRatio,
+                        leadingReservedWidth: compactLeadingReservedWidth
+                    )
+                    let stripCG = ScreenGeometryProvider.coordinateConverter().appKitToCG(rect: layout.appKitFrame)
+                    panelController.present(
+                        state: .empty(totalVisibleCount: snapshot.visibleRightOfNotchItems.count),
+                        layout: layout,
+                        geometry: snapshot.geometry,
+                        settings: settings,
+                        backdropCapture: cachedBackdrop?.sliced(for: stripCG),
+                        isExpanded: true,
+                        resetScroll: resetScroll
+                    )
+                } else {
+                    isExpandedInlineMode = false
+                    panelController.dismiss(animated: false)
+                }
+                return
+            }
+
+            let tiles = buildTiles(for: barItems)
+            let contentWidth = GlideBarContentState.totalContentWidth(for: tiles)
+            let layout = BarLayoutCalculator.calculate(
+                itemCount: tiles.count,
+                geometry: snapshot.geometry,
+                placement: settings.barPlacement,
+                anchorAppKitX: anchorAppKitX,
+                maxWidthRatio: settings.maxBarWidthRatio,
+                leadingReservedWidth: compactLeadingReservedWidth,
+                contentWidthOverride: contentWidth
+            )
+            let stripCG = ScreenGeometryProvider.coordinateConverter().appKitToCG(rect: layout.appKitFrame)
+            let matchedBackdrop = cachedBackdrop?.sliced(for: stripCG)
+
+            panelController.present(
+                state: .items(tiles),
+                layout: layout,
+                geometry: snapshot.geometry,
+                settings: settings,
+                backdropCapture: matchedBackdrop,
+                isExpanded: true,
+                resetScroll: resetScroll
+            )
+            return
+        }
+
+        // Passive Mode: fill ONLY unused space left of the notch (after active app's last menu item)
+        // when enabled and hidden overflow items exist; never cover active app menus.
+        guard settings.barPlacement == .leftOfNotch,
+              settings.alwaysShowInFreeLeftSpace,
+              permissions.hasAccessibilityPermission,
+              !barItems.isEmpty else {
+            panelController.dismiss(animated: false)
+            return
+        }
+
+        let tiles = buildTiles(for: barItems)
+        let contentWidth = GlideBarContentState.totalContentWidth(for: tiles)
+        guard let passiveLayout = BarLayoutCalculator.calculatePassiveInline(
+            itemCount: tiles.count,
+            geometry: snapshot.geometry,
+            fullMenusReservedWidth: fullMenusLeadingReservedWidth,
+            contentWidthOverride: contentWidth
+        ) else {
+            panelController.dismiss(animated: false)
+            return
+        }
+
+        let stripCG = ScreenGeometryProvider.coordinateConverter().appKitToCG(rect: passiveLayout.appKitFrame)
+        let matchedBackdrop = cachedBackdrop?.sliced(for: stripCG)
 
         panelController.present(
-            state: state,
+            state: .items(tiles),
+            layout: passiveLayout,
             geometry: snapshot.geometry,
             settings: settings,
             backdropCapture: matchedBackdrop,
-            leadingReservedWidth: lastLeadingReservedWidth,
-            anchorAppKitX: anchorAppKitX,
+            isExpanded: false,
             resetScroll: resetScroll
         )
     }
 
+    private func buildTiles(for barItems: [ClassifiedMenuBarItem]) -> [GlideBarTileModel] {
+        barItems.map { classified -> GlideBarTileModel in
+            let rendered = MenuBarIconRenderer.image(for: classified, capturedPayloads: cachedIcons)
+            return GlideBarTileModel(
+                classified: classified,
+                image: rendered.image,
+                isTemplate: rendered.isTemplate,
+                isLiveCapture: rendered.isLiveCapture
+            )
+        }
+    }
+
     private func handleMenuBarScrollTrigger(_ event: MenuBarScrollTriggerEvent) {
-        if panelController.isPresented {
+        if isExpandedInlineMode && panelController.isPresented {
             panelController.handleExternalScroll(event.sample)
             return
         }
@@ -435,10 +543,11 @@ final class BarGlideCoordinator {
         let converter = ScreenGeometryProvider.coordinateConverter()
         let anchorAppKitX = converter.cgToAppKit(point: event.cgLocation).x
 
-        presentBar(
+        presentExpandedBar(
             on: geometry,
             anchorAppKitX: anchorAppKitX,
-            initialScrollSample: event.sample
+            initialScrollSample: event.sample,
+            allowEmptyBanner: false
         )
     }
 
@@ -458,43 +567,43 @@ final class BarGlideCoordinator {
 
         overflowProbeTask?.cancel()
         overflowProbeTask = Task { @MainActor [weak self] in
-            // Allow MenuBarAgent ~105ms to toggle its native overflow state and lay out left-of-notch icons.
-            try? await Task.sleep(for: .milliseconds(105))
+            // Allow MenuBarAgent ~110ms to toggle its native overflow state (`menu-bar-overflow-indicator-expanded`)
+            // and render live icons on the left of the notch.
+            try? await Task.sleep(for: .milliseconds(110))
             guard !Task.isCancelled, let self else { return }
 
-            let overflow = await self.axService.probeOverflowIndicator(forDisplayCGFrame: geometry.cgScreenFrame)
+            let probed = await self.axService.probeOverflowIndicatorWithElement(forDisplayCGFrame: geometry.cgScreenFrame)
             guard !Task.isCancelled else { return }
+
+            let overflow = probed?.info
+            if let el = probed?.element {
+                self.cachedOverflowElement = el
+            }
 
             let clickHitLiveOverflow = overflow.map { $0.cgFrame.insetBy(dx: -14, dy: -8).contains(event.cgLocation) } ?? false
             let clickedOverflowButton = clickHitKnownOverflow || clickHitLiveOverflow
 
             if overflow?.isExpanded == true {
+                self.isExpandedInlineMode = true
                 await self.refreshInventory(targetGeometry: geometry, captureLiveIcons: true)
-                guard !Task.isCancelled else { return }
-                if let snapshot = self.latestSnapshot {
-                    let barItems = snapshot.itemsForBar(filterMode: self.settings.filterMode)
-                    if !barItems.isEmpty {
-                        self.renderPanel(using: snapshot, anchorAppKitX: nil, resetScroll: !self.panelController.isPresented)
-                    }
-                }
                 return
             }
 
             if clickedOverflowButton {
-                await self.refreshInventory(targetGeometry: geometry, captureLiveIcons: true)
-                guard !Task.isCancelled else { return }
-                if let snapshot = self.latestSnapshot {
-                    let hasExpandedLeftIcons = snapshot.allItems.contains(where: { $0.placement == .leftOfNotch })
-                    let barItems = snapshot.itemsForBar(filterMode: self.settings.filterMode)
-                    if hasExpandedLeftIcons && !barItems.isEmpty {
-                        self.renderPanel(using: snapshot, anchorAppKitX: nil, resetScroll: !self.panelController.isPresented)
-                        return
-                    }
-                }
+                // User clicked `»` to collapse native overflow -> return to Passive Mode.
+                self.isExpandedInlineMode = false
+                await self.refreshInventory(targetGeometry: geometry, captureLiveIcons: false)
+                return
             }
 
-            if self.panelController.isPresented {
-                self.panelController.dismiss(animated: false)
+            // Click landed elsewhere on the top menu bar (e.g. an app menu like `Ablage` or a right-of-notch icon).
+            if self.isExpandedInlineMode {
+                self.isExpandedInlineMode = false
+                if let snapshot = self.latestSnapshot {
+                    self.renderCurrentMode(using: snapshot, anchorAppKitX: nil, resetScroll: true)
+                } else {
+                    self.panelController.dismiss(animated: false)
+                }
             }
         }
     }
@@ -582,13 +691,34 @@ final class BarGlideCoordinator {
         panelController.onQuitApp = {
             NSApp.terminate(nil)
         }
+
+        panelController.onPromoteToExpanded = { [weak self] in
+            guard let self, !self.isExpandedInlineMode else { return }
+            self.isExpandedInlineMode = true
+            if let snapshot = self.latestSnapshot {
+                self.renderCurrentMode(using: snapshot, anchorAppKitX: self.lastAnchorX, resetScroll: false)
+            }
+        }
+
+        panelController.onExitExpanded = { [weak self] clickedInsideMenuBar in
+            guard let self else { return }
+            if clickedInsideMenuBar {
+                // Let `handleMenuBarClick` coordinate cleanly when the user clicked the top menu bar row (e.g. `»`).
+                self.exitExpandedMode(collapseNativeOverflow: false)
+            } else {
+                self.exitExpandedMode(collapseNativeOverflow: true)
+            }
+        }
     }
 
     private func handleIconClick(item: ClassifiedMenuBarItem, secondary: Bool) {
         let handle = cachedHandles[item.id]
+        let slotFallback = cachedSlotFallbackHandles[item.id]
         let overflow = latestSnapshot?.overflowIndicator
+        let overflowElement = cachedOverflowElement
 
         if settings.autoCloseAfterClick {
+            isExpandedInlineMode = false
             panelController.dismiss(animated: false)
         }
 
@@ -596,13 +726,26 @@ final class BarGlideCoordinator {
             guard let self else { return }
             try? await Task.sleep(for: .milliseconds(30))
             if secondary {
-                _ = await self.actionExecutor.triggerSecondaryAction(for: item, cachedHandle: handle)
+                _ = await self.actionExecutor.triggerSecondaryAction(
+                    for: item,
+                    cachedHandle: handle,
+                    slotFallbackHandle: slotFallback,
+                    overflowElement: overflowElement
+                )
             } else {
                 _ = await self.actionExecutor.triggerPrimaryAction(
                     for: item,
                     cachedHandle: handle,
-                    overflowIndicator: overflow
+                    slotFallbackHandle: slotFallback,
+                    overflowIndicator: overflow,
+                    overflowElement: overflowElement
                 )
+            }
+            if !self.isExpandedInlineMode, self.settings.alwaysShowInFreeLeftSpace, let snapshot = self.latestSnapshot {
+                try? await Task.sleep(for: .milliseconds(600))
+                if !self.isExpandedInlineMode {
+                    self.renderCurrentMode(using: snapshot, anchorAppKitX: nil, resetScroll: false)
+                }
             }
         }
     }
@@ -675,7 +818,10 @@ final class BarGlideCoordinator {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.panelController.dismiss(animated: false)
+                guard let self else { return }
+                self.isExpandedInlineMode = false
+                self.panelController.dismiss(animated: false)
+                self.scheduleAppMenuRealignment()
             }
         }
 
@@ -685,13 +831,45 @@ final class BarGlideCoordinator {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.panelController.dismiss(animated: false)
-                self?.scheduleScreenReconfiguration()
+                guard let self else { return }
+                self.isExpandedInlineMode = false
+                self.panelController.dismiss(animated: false)
+                self.scheduleScreenReconfiguration()
+            }
+        }
+
+        let activateObserver = ws.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.scheduleAppMenuRealignment()
+            }
+        }
+
+        let launchObserver = ws.addObserver(
+            forName: NSWorkspace.didLaunchApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.scheduleInventoryRefreshAfterAppLifecycleChange()
+            }
+        }
+
+        let terminateObserver = ws.addObserver(
+            forName: NSWorkspace.didTerminateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.scheduleInventoryRefreshAfterAppLifecycleChange()
             }
         }
 
         defaultNotificationObservers = [screenObserver]
-        workspaceNotificationObservers = [spaceObserver, wakeObserver]
+        workspaceNotificationObservers = [spaceObserver, wakeObserver, activateObserver, launchObserver, terminateObserver]
 
         let lockObserver = DistributedNotificationCenter.default().addObserver(
             forName: NSNotification.Name("com.apple.screenIsLocked"),
@@ -737,6 +915,7 @@ final class BarGlideCoordinator {
     }
 
     private func scheduleScreenReconfiguration() {
+        isExpandedInlineMode = false
         panelController.dismiss(animated: false)
         screenChangeDebounceTask?.cancel()
         screenChangeDebounceTask = Task { @MainActor [weak self] in
@@ -744,6 +923,46 @@ final class BarGlideCoordinator {
             guard !Task.isCancelled, let self else { return }
             self.displayGeometries = ScreenGeometryProvider.allGeometries()
             self.syncScrollMonitor()
+            if self.permissions.hasAccessibilityPermission {
+                let activeGeo = ScreenGeometryProvider.activeMouseScreenGeometry() ?? self.displayGeometries.first
+                await self.refreshInventory(targetGeometry: activeGeo, captureLiveIcons: true)
+            }
+        }
+    }
+
+    private func scheduleAppMenuRealignment() {
+        appActivationDebounceTask?.cancel()
+        appActivationDebounceTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(85))
+            guard !Task.isCancelled, let self, self.permissions.hasAccessibilityPermission else { return }
+            guard let geometry = self.latestSnapshot?.geometry
+                ?? ScreenGeometryProvider.activeMouseScreenGeometry()
+                ?? self.displayGeometries.first else {
+                return
+            }
+
+            if let menuBounds = await self.axService.measureFrontmostAppMenuBounds(
+                forDisplayCGFrame: geometry.cgScreenFrame,
+                notchMinCGX: geometry.cgNotchRect?.minX
+            ) {
+                self.compactLeadingReservedWidth = max(0, menuBounds.compactTitleEndCGX - geometry.cgScreenFrame.minX)
+                self.fullMenusLeadingReservedWidth = max(0, menuBounds.fullMenusEndCGX - geometry.cgScreenFrame.minX)
+            }
+
+            if let snapshot = self.latestSnapshot {
+                self.renderCurrentMode(using: snapshot, anchorAppKitX: self.lastAnchorX, resetScroll: false)
+            } else {
+                await self.refreshInventory(targetGeometry: geometry, captureLiveIcons: true)
+            }
+        }
+    }
+
+    private func scheduleInventoryRefreshAfterAppLifecycleChange() {
+        appActivationDebounceTask?.cancel()
+        appActivationDebounceTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled, let self, self.permissions.hasAccessibilityPermission else { return }
+            await self.refreshInventory(captureLiveIcons: true)
         }
     }
 }

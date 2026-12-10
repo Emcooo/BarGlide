@@ -12,12 +12,15 @@ struct CapturedIconPayload: Sendable {
     let capturedAt: Date
 }
 
-/// Pixel-exact 1:1 Retina capture of the user's actual desktop wallpaper & Liquid Glass menu bar
-/// backdrop directly behind BarGlide's inline strip (with `MenuBarAgent` icons excluded).
+/// Pixel-exact 1:1 Retina capture of the user's actual desktop wallpaper directly behind
+/// the macOS menu bar row (with Window Server `"Menubar"`, icons, and normal windows excluded).
+/// Keeps the full menu bar row image so Passive <-> Expanded transitions slice any strip rect instantaneously.
 struct MenuBarBackdropCapture: Sendable {
     let cgImage: CGImage
     let logicalPointSize: CGSize
     let stripCGFrame: CGRect
+    let fullMenuBarImage: CGImage?
+    let fullMenuBarCGFrame: CGRect?
     let isDark: Bool
     let capturedAt: Date
 
@@ -26,6 +29,32 @@ struct MenuBarBackdropCapture: Sendable {
             && abs(stripCGFrame.minY - target.minY) <= 2
             && abs(stripCGFrame.width - target.width) <= 2
             && abs(stripCGFrame.height - target.height) <= 2
+    }
+
+    /// Returns a pixel-exact 1:1 Retina slice for any `targetStripCGFrame` within the same menu bar row.
+    func sliced(for targetStripCGFrame: CGRect) -> MenuBarBackdropCapture? {
+        if matches(stripCGFrame: targetStripCGFrame) {
+            return self
+        }
+        guard let fullImage = fullMenuBarImage,
+              let fullFrame = fullMenuBarCGFrame,
+              let crop = IconCropCalculator.cropRect(
+                  itemCGFrame: targetStripCGFrame,
+                  windowCGFrame: fullFrame,
+                  imagePixelSize: CGSize(width: CGFloat(fullImage.width), height: CGFloat(fullImage.height))
+              ),
+              let cropped = fullImage.cropping(to: crop.pixelRect) else {
+            return nil
+        }
+        return MenuBarBackdropCapture(
+            cgImage: cropped,
+            logicalPointSize: crop.logicalPointSize,
+            stripCGFrame: targetStripCGFrame,
+            fullMenuBarImage: fullImage,
+            fullMenuBarCGFrame: fullFrame,
+            isDark: isDark,
+            capturedAt: capturedAt
+        )
     }
 }
 
@@ -205,17 +234,12 @@ actor MenuBarCaptureService {
         let pixelWidth = max(2, Int((localMenuBarRect.width * safeScale).rounded()))
         let pixelHeight = max(2, Int((localMenuBarRect.height * safeScale).rounded()))
 
-        // 1. Capture PURE WALLPAPER + Window Server Menubar backdrop across the full menu bar row
-        //    (proven 100% pixel-exact on macOS 27.3 — excludes MenuBarAgent icons, BarGlide, and normal app windows).
+        // 1. Capture PURE WALLPAPER backdrop across the full menu bar row by excluding ALL
+        //    non-desktop layers (`windowLayer >= 0`), including Window Server's `"Menubar"` layer (layer 24,
+        //    which has `owningApplication == nil` on macOS 27.3), BarGlide, and normal app windows.
+        //    Verified pixel-identical to empty menu bar areas with zero app-menu text bleed-through.
         let bgExcluded = content.windows.filter { window in
-            let bundleID = window.owningApplication?.bundleIdentifier ?? ""
-            if bundleID == MenuBarAXService.menuBarAgentBundleID { return true }
-            if let selfBundleID, bundleID == selfBundleID { return true }
-            if window.windowLayer < 0 { return false }
-            let title = window.title ?? ""
-            let appName = window.owningApplication?.applicationName ?? ""
-            if title == "Menubar" && appName == "Window Server" { return false }
-            return true
+            window.windowLayer >= 0
         }
 
         let bgFilter = SCContentFilter(display: scDisplay, excludingWindows: bgExcluded)
@@ -233,7 +257,8 @@ actor MenuBarCaptureService {
             configuration: bgConfig
         )
 
-        // Derive the exact 1:1 Retina wallpaper slice for `stripCGFrame` directly from `fullBackdropImage`.
+        // Derive the exact 1:1 Retina wallpaper slice for `stripCGFrame` directly from `fullBackdropImage`
+        // while keeping `fullBackdropImage` attached so Passive <-> Expanded resizing never flickers.
         let backdropCapture: MenuBarBackdropCapture?
         let isDarkWallpaper: Bool
         if let fullBackdropImage,
@@ -249,12 +274,22 @@ actor MenuBarCaptureService {
                 cgImage: stripImage,
                 logicalPointSize: stripCrop.logicalPointSize,
                 stripCGFrame: stripCGFrame,
+                fullMenuBarImage: fullBackdropImage,
+                fullMenuBarCGFrame: menuBarCGFrame,
                 isDark: isDarkWallpaper,
                 capturedAt: Date()
             )
         } else if let fullBackdropImage {
             isDarkWallpaper = estimateIsDark(image: fullBackdropImage)
-            backdropCapture = nil
+            backdropCapture = MenuBarBackdropCapture(
+                cgImage: fullBackdropImage,
+                logicalPointSize: menuBarCGFrame.size,
+                stripCGFrame: menuBarCGFrame,
+                fullMenuBarImage: fullBackdropImage,
+                fullMenuBarCGFrame: menuBarCGFrame,
+                isDark: isDarkWallpaper,
+                capturedAt: Date()
+            )
         } else {
             isDarkWallpaper = true
             backdropCapture = nil
@@ -267,25 +302,29 @@ actor MenuBarCaptureService {
         var extractedIcons: [MenuBarItemID: CapturedIconPayload] = [:]
         let now = Date()
 
-        // 2. TIER 1: Capture ONLY status/menu-bar layer windows (`windowLayer >= 24`, excluding desktop wallpaper & BarGlide)
-        //    with `shouldBeOpaque = false` so the compositor renders every native white/colored glyph cleanly.
-        let statusLayerExcluded = content.windows.filter { window in
-            if let selfBundleID, window.owningApplication?.bundleIdentifier == selfBundleID {
-                return true
-            }
-            // Exclude desktop wallpaper, normal app windows, and Window Server's opaque menubar backdrop.
-            if window.windowLayer < 24 {
-                return true
-            }
-            let title = window.title ?? ""
-            let appName = window.owningApplication?.applicationName ?? ""
-            if title == "Menubar" && appName == "Window Server" {
-                return true
-            }
-            return false
+        // 2. TIER 1 (Primary on macOS 27.3): Capture Window Server's transparent `"Menubar"` window directly
+        //    via `SCContentFilter(display:including:)` with `shouldBeOpaque = false`, yielding pure `alpha = 0`
+        //    transparency and native premultiplied Retina glyphs with zero wallpaper bleed.
+        let menubarWindows = content.windows.filter { window in
+            window.windowLayer == 24
+                && (window.title == "Menubar" || window.owningApplication == nil)
+                && window.frame.height <= 64
+                && window.frame.intersects(displayCGFrame)
         }
 
-        let statusFilter = SCContentFilter(display: scDisplay, excludingWindows: statusLayerExcluded)
+        let tier1Filter: SCContentFilter
+        if !menubarWindows.isEmpty {
+            tier1Filter = SCContentFilter(display: scDisplay, including: menubarWindows)
+        } else {
+            let statusLayerExcluded = content.windows.filter { window in
+                if let selfBundleID, window.owningApplication?.bundleIdentifier == selfBundleID {
+                    return true
+                }
+                return window.windowLayer < 24
+            }
+            tier1Filter = SCContentFilter(display: scDisplay, excludingWindows: statusLayerExcluded)
+        }
+
         let statusConfig = SCStreamConfiguration()
         statusConfig.sourceRect = localMenuBarRect
         statusConfig.width = pixelWidth
@@ -296,7 +335,7 @@ actor MenuBarCaptureService {
         statusConfig.captureResolution = .best
 
         if let statusImage = try? await SCScreenshotManager.captureImage(
-            contentFilter: statusFilter,
+            contentFilter: tier1Filter,
             configuration: statusConfig
         ) {
             let statusPixelSize = CGSize(width: CGFloat(statusImage.width), height: CGFloat(statusImage.height))
@@ -437,7 +476,7 @@ actor MenuBarCaptureService {
 }
 
 /// Builds crisp `NSImage` visuals on `@MainActor` using 1:1 live `ScreenCaptureKit` captures
-/// with clean fallbacks only for off-screen items that macOS has not drawn yet.
+/// with authentic monochrome menu bar template icons for collapsed/overflowed items not yet drawn by macOS.
 @MainActor
 enum MenuBarIconRenderer {
     static func image(
@@ -450,34 +489,7 @@ enum MenuBarIconRenderer {
             return (liveImage, false, true)
         }
 
-        if let symbolName = SystemItemSymbolMapper.symbolName(forIdentifier: classified.item.axIdentifier),
-           let symbolImage = NSImage(systemSymbolName: symbolName, accessibilityDescription: classified.item.displayName) {
-            let config = NSImage.SymbolConfiguration(pointSize: 15, weight: .medium)
-            let configured = symbolImage.withSymbolConfiguration(config) ?? symbolImage
-            configured.isTemplate = true
-            return (configured, true, false)
-        }
-
-        if classified.item.ownerPID > 0,
-           let runningApp = NSRunningApplication(processIdentifier: classified.item.ownerPID),
-           let appIcon = runningApp.icon {
-            let resized = appIcon.copy() as? NSImage ?? appIcon
-            resized.size = NSSize(width: 20, height: 20)
-            resized.isTemplate = false
-            return (resized, false, false)
-        }
-
-        if let bundleID = classified.item.bundleIdentifier,
-           let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
-            let icon = NSWorkspace.shared.icon(forFile: appURL.path)
-            icon.size = NSSize(width: 20, height: 20)
-            icon.isTemplate = false
-            return (icon, false, false)
-        }
-
-        let fallback = NSImage(systemSymbolName: "app.dashed", accessibilityDescription: classified.item.displayName)
-            ?? NSImage(size: NSSize(width: 18, height: 18))
-        fallback.isTemplate = true
-        return (fallback, true, false)
+        let resolved = MenuBarTemplateIconResolver.resolve(for: classified)
+        return (resolved.image, resolved.isTemplate, false)
     }
 }

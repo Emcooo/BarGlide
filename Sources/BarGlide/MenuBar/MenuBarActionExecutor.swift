@@ -30,7 +30,9 @@ final class MenuBarActionExecutor: Sendable {
     func triggerPrimaryAction(
         for classifiedItem: ClassifiedMenuBarItem,
         cachedHandle: UncheckedAXElement?,
-        overflowIndicator: OverflowIndicatorInfo?
+        slotFallbackHandle: UncheckedAXElement? = nil,
+        overflowIndicator: OverflowIndicatorInfo?,
+        overflowElement: UncheckedAXElement? = nil
     ) async -> MenuBarActionOutcome {
         guard AXIsProcessTrusted() else {
             return .failedMissingPermission
@@ -46,6 +48,16 @@ final class MenuBarActionExecutor: Sendable {
             }
         }
 
+        // 1b. Try MenuBarAgent's outer slot AXGroup handle before doing a full rescan.
+        if let slotFallbackHandle {
+            if performAXAction(slotFallbackHandle.raw, action: AXConst.pressAction as CFString) {
+                return .openedViaAXPress
+            }
+            if performAXAction(slotFallbackHandle.raw, action: AXConst.showMenuAction as CFString) {
+                return .openedViaAXShowMenu
+            }
+        }
+
         // 2. Refresh AX handles (macOS 27 MenuBarAgent elements can become stale after reflows).
         let freshScan = await axService.scan()
         if let freshHandle = freshScan.elementHandles[classifiedItem.id] {
@@ -56,24 +68,42 @@ final class MenuBarActionExecutor: Sendable {
                 return .openedViaAXShowMenu
             }
         }
+        if let freshFallback = freshScan.slotFallbackHandles[classifiedItem.id] {
+            if performAXAction(freshFallback.raw, action: AXConst.pressAction as CFString) {
+                return .openedViaAXPress
+            }
+        }
 
-        // 3. If the item has a live on-row frame, send a clean cursor-restoring synthetic click.
+        // 3. Only send a cursor-restoring synthetic click when the item is genuinely visible on-row
+        //    (NEVER click a collapsed parked frame sitting behind `<`!).
+        let freshOverflow = freshScan.overflowIndicator ?? overflowIndicator
         let freshFrame = freshScan.rawItems.first(where: { $0.id == classifiedItem.id })?.cgFrame ?? classifiedItem.item.cgFrame
-        if isClickableOnScreenFrame(freshFrame) {
+        let isParkedBehindOverflow = (freshOverflow?.isExpanded == false)
+            && (freshOverflow.map { freshFrame.maxX > $0.cgFrame.minX + 2 && freshFrame.minX < $0.cgFrame.maxX + 3 } ?? false)
+
+        if classifiedItem.placement != .overflowed && !isParkedBehindOverflow && isClickableOnScreenFrame(freshFrame) {
             let center = CGPoint(x: freshFrame.midX, y: freshFrame.midY)
             if await postRestoringClick(at: center, button: .left) {
                 return .openedViaSyntheticClick
             }
         }
 
-        // 4. Last resort for overflow-collapsed items whose AXPress failed:
-        //    if the native `«` button is visible and collapsed, toggle it once, re-query the item's live frame, and click it.
-        if let overflow = freshScan.overflowIndicator ?? overflowIndicator,
-           !overflow.isExpanded,
-           isClickableOnScreenFrame(overflow.cgFrame) {
-            let overflowCenter = CGPoint(x: overflow.cgFrame.midX, y: overflow.cgFrame.midY)
-            if await postRestoringClick(at: overflowCenter, button: .left) {
-                try? await Task.sleep(for: .milliseconds(140))
+        // 4. Last resort for overflow-collapsed items whose direct AXPress failed:
+        //    expand the native `«` indicator directly via AXPress (zero cursor jump!), then press the item.
+        if let overflow = freshOverflow, !overflow.isExpanded {
+            let liveOverflowElement = freshScan.overflowElement ?? overflowElement
+            let expandedNative: Bool
+            if let liveOverflowElement, performAXAction(liveOverflowElement.raw, action: AXConst.pressAction as CFString) {
+                expandedNative = true
+            } else if isClickableOnScreenFrame(overflow.cgFrame) {
+                let overflowCenter = CGPoint(x: overflow.cgFrame.midX, y: overflow.cgFrame.midY)
+                expandedNative = await postRestoringClick(at: overflowCenter, button: .left)
+            } else {
+                expandedNative = false
+            }
+
+            if expandedNative {
+                try? await Task.sleep(for: .milliseconds(150))
                 let expandedScan = await axService.scan()
                 if let expandedHandle = expandedScan.elementHandles[classifiedItem.id] {
                     if performAXAction(expandedHandle.raw, action: AXConst.pressAction as CFString) {
@@ -83,8 +113,13 @@ final class MenuBarActionExecutor: Sendable {
                         return .openedViaAXShowMenu
                     }
                 }
+                if let expandedFallback = expandedScan.slotFallbackHandles[classifiedItem.id],
+                   performAXAction(expandedFallback.raw, action: AXConst.pressAction as CFString) {
+                    return .openedViaAXPress
+                }
                 if let expandedItem = expandedScan.rawItems.first(where: { $0.id == classifiedItem.id }),
-                   isClickableOnScreenFrame(expandedItem.cgFrame) {
+                   isClickableOnScreenFrame(expandedItem.cgFrame),
+                   expandedItem.cgFrame.minX < (overflow.cgFrame.minX - 40) {
                     let center = CGPoint(x: expandedItem.cgFrame.midX, y: expandedItem.cgFrame.midY)
                     if await postRestoringClick(at: center, button: .left) {
                         return .openedViaSyntheticClick
@@ -100,7 +135,9 @@ final class MenuBarActionExecutor: Sendable {
     /// Triggers the secondary / context menu of a status item.
     func triggerSecondaryAction(
         for classifiedItem: ClassifiedMenuBarItem,
-        cachedHandle: UncheckedAXElement?
+        cachedHandle: UncheckedAXElement?,
+        slotFallbackHandle: UncheckedAXElement? = nil,
+        overflowElement: UncheckedAXElement? = nil
     ) async -> MenuBarActionOutcome {
         guard AXIsProcessTrusted() else {
             return .failedMissingPermission
@@ -117,7 +154,7 @@ final class MenuBarActionExecutor: Sendable {
         }
 
         let freshFrame = freshScan.rawItems.first(where: { $0.id == classifiedItem.id })?.cgFrame ?? classifiedItem.item.cgFrame
-        if isClickableOnScreenFrame(freshFrame) {
+        if classifiedItem.placement != .overflowed && isClickableOnScreenFrame(freshFrame) {
             let center = CGPoint(x: freshFrame.midX, y: freshFrame.midY)
             if await postRestoringClick(at: center, button: .right) {
                 return .openedViaSyntheticClick
@@ -127,8 +164,17 @@ final class MenuBarActionExecutor: Sendable {
         return await triggerPrimaryAction(
             for: classifiedItem,
             cachedHandle: cachedHandle,
-            overflowIndicator: freshScan.overflowIndicator
+            slotFallbackHandle: slotFallbackHandle,
+            overflowIndicator: freshScan.overflowIndicator,
+            overflowElement: freshScan.overflowElement ?? overflowElement
         )
+    }
+
+    /// Toggles Apple's native macOS 27 overflow button (`«` / `»`) directly via Accessibility (`AXPress`).
+    @discardableResult
+    func pressOverflowIndicator(_ overflowElement: UncheckedAXElement?) -> Bool {
+        guard AXIsProcessTrusted(), let overflowElement else { return false }
+        return performAXAction(overflowElement.raw, action: AXConst.pressAction as CFString)
     }
 
     /// Brings the owning application of a status item to the foreground.
