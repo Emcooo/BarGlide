@@ -78,13 +78,26 @@ private final class HoverTooltipPanel: NSPanel {
     }
 }
 
+/// Lightweight target object forwarding native mirrored `NSMenu` selections back to `GlideBarPanelController`.
+@MainActor
+private final class MirroredMenuActionTarget: NSObject {
+    var selectedItem: MirroredMenuItem?
+
+    @objc
+    func handleSelect(_ sender: NSMenuItem) {
+        if let item = sender.representedObject as? MirroredMenuItem {
+            selectedItem = item
+        }
+    }
+}
+
 /// Manages the lifecycle, flush inline positioning, seamless menu bar appearance matching,
 /// and outside-click dismissal of `GlideBarPanel`.
 @MainActor
 final class GlideBarPanelController {
     var onVisibilityChanged: ((Bool, CGRect?) -> Void)?
-    var onSelectItem: ((ClassifiedMenuBarItem) -> Void)?
-    var onSecondarySelectItem: ((ClassifiedMenuBarItem) -> Void)?
+    var onSelectItem: ((ClassifiedMenuBarItem, CGRect) -> Void)?
+    var onSecondarySelectItem: ((ClassifiedMenuBarItem, CGRect) -> Void)?
     var onTogglePinItem: ((ClassifiedMenuBarItem) -> Void)?
     var onActivateApp: ((DiscoveredMenuBarItem) -> Void)?
     var onRequestAccessibility: (() -> Void)?
@@ -109,6 +122,12 @@ final class GlideBarPanelController {
     private var showTooltips: Bool = true
     private var tooltipDelayTask: Task<Void, Never>?
     private(set) var isExpandedPresentation: Bool = false
+    /// Suppresses transient outside-click / Escape dismissal during synthetic menu-opening clicks.
+    var suppressDismissUntil: Date = .distantPast
+    /// PID of the app whose status menu/popover was most recently opened from BarGlide.
+    var activeMenuOwnerPID: pid_t = 0
+    /// `true` while BarGlide is showing a native mirrored `NSMenu` below a clicked tile.
+    private var isPresentingMirroredMenu: Bool = false
 
     var isPresented: Bool {
         panel.isVisible
@@ -159,19 +178,23 @@ final class GlideBarPanelController {
     }
 
     private func wireStripCallbacks() {
-        stripView.onSelectItem = { [weak self] item in
-            self?.tooltipPanel.hide()
-            self?.onSelectItem?(item)
+        stripView.onSelectItem = { [weak self] item, localTileRect in
+            guard let self else { return }
+            self.cancelTooltip()
+            let tileCGRect = self.tileCGRect(fromStripLocalRect: localTileRect)
+            self.onSelectItem?(item, tileCGRect)
         }
-        stripView.onSecondarySelectItem = { [weak self] item in
-            self?.tooltipPanel.hide()
-            self?.onSecondarySelectItem?(item)
+        stripView.onSecondarySelectItem = { [weak self] item, localTileRect in
+            guard let self else { return }
+            self.cancelTooltip()
+            let tileCGRect = self.tileCGRect(fromStripLocalRect: localTileRect)
+            self.onSecondarySelectItem?(item, tileCGRect)
         }
         stripView.onTogglePinItem = { [weak self] item in
             self?.onTogglePinItem?(item)
         }
         stripView.onActivateApp = { [weak self] item in
-            self?.tooltipPanel.hide()
+            self?.cancelTooltip()
             self?.onActivateApp?(item)
         }
         stripView.onRequestAccessibility = { [weak self] in
@@ -313,6 +336,70 @@ final class GlideBarPanelController {
         )
     }
 
+    func setClickThrough(_ enabled: Bool) {
+        panel.ignoresMouseEvents = enabled
+    }
+
+    func setSelectedItemID(_ id: MenuBarItemID?) {
+        stripView.setSelectedItemID(id)
+    }
+
+    /// Presents a native macOS `NSMenu` directly underneath the clicked icon tile on the current display
+    /// while keeping BarGlide's panel visible at its exact scrolled offset.
+    func presentMirroredMenu(
+        _ items: [MirroredMenuItem],
+        belowTileCGFrame tileCGFrame: CGRect,
+        onSelect: @escaping (MirroredMenuItem) -> Void
+    ) {
+        guard panel.isVisible, !items.isEmpty else { return }
+
+        let target = MirroredMenuActionTarget()
+        let menu = buildNSMenu(from: items, target: target)
+        guard !menu.items.isEmpty else { return }
+
+        let appKitTileRect = ScreenGeometryProvider.coordinateConverter().cgToAppKit(rect: tileCGFrame)
+        let windowTileRect = panel.convertFromScreen(appKitTileRect)
+        let localTileRect = stripView.convert(windowTileRect, from: nil)
+        let anchorX = max(0, min(localTileRect.minX, max(0, stripView.bounds.width - 24)))
+        let anchorPoint = NSPoint(x: anchorX.rounded(), y: stripView.bounds.height + 2)
+
+        cancelTooltip()
+        isPresentingMirroredMenu = true
+        menu.popUp(positioning: nil, at: anchorPoint, in: stripView)
+        isPresentingMirroredMenu = false
+        suppressDismissUntil = Date().addingTimeInterval(0.35)
+
+        if let chosen = target.selectedItem {
+            onSelect(chosen)
+        }
+    }
+
+    private func buildNSMenu(from items: [MirroredMenuItem], target: MirroredMenuActionTarget) -> NSMenu {
+        let menu = NSMenu(title: "")
+        menu.autoenablesItems = false
+        for item in items {
+            if item.isSeparator {
+                menu.addItem(.separator())
+                continue
+            }
+            let menuItem = NSMenuItem(
+                title: item.title,
+                action: (item.isEnabled && item.children.isEmpty) ? #selector(MirroredMenuActionTarget.handleSelect(_:)) : nil,
+                keyEquivalent: ""
+            )
+            menuItem.isEnabled = item.isEnabled
+            menuItem.state = item.isChecked ? .on : .off
+            if !item.children.isEmpty {
+                menuItem.submenu = buildNSMenu(from: item.children, target: target)
+            } else if item.isEnabled {
+                menuItem.target = target
+                menuItem.representedObject = item
+            }
+            menu.addItem(menuItem)
+        }
+        return menu
+    }
+
     func handleExternalScroll(_ sample: ScrollWheelSample) {
         guard panel.isVisible else { return }
         stripView.applyScrollSample(sample)
@@ -320,6 +407,9 @@ final class GlideBarPanelController {
 
     func dismiss(animated: Bool) {
         isExpandedPresentation = false
+        activeMenuOwnerPID = 0
+        panel.ignoresMouseEvents = false
+        stripView.setSelectedItemID(nil)
         guard panel.isVisible else { return }
         lastToggleTimestamp = Date()
         removeDismissMonitors()
@@ -401,6 +491,60 @@ final class GlideBarPanelController {
         tooltipPanel.hide()
     }
 
+    // MARK: - Coordinate Conversion & Popover Hit Testing
+
+    private func tileCGRect(fromStripLocalRect localRect: CGRect) -> CGRect {
+        let windowRect = stripView.convert(localRect, to: nil)
+        let appKitRect = panel.convertToScreen(windowRect)
+        return ScreenGeometryProvider.coordinateConverter().appKitToCG(rect: appKitRect)
+    }
+
+    /// Returns `true` when an outside click landed inside an open popup menu or the active status item's popover,
+    /// so BarGlide stays open at its current scroll position while the user interacts with that menu/popover.
+    private func isClickInsideActiveMenuOrPopover(atAppKitPoint appKitPoint: CGPoint) -> Bool {
+        let cgPoint = ScreenGeometryProvider.coordinateConverter().appKitToCG(point: appKitPoint)
+        guard let windowList = CGWindowListCopyWindowInfo(
+            [.optionOnScreenOnly, .excludeDesktopElements],
+            kCGNullWindowID
+        ) as? [[String: Any]] else {
+            return false
+        }
+
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        for info in windowList {
+            if let alpha = info[kCGWindowAlpha as String] as? Double, alpha <= 0.01 {
+                continue
+            }
+            guard let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
+                  let bounds = CGRect(dictionaryRepresentation: boundsDict),
+                  bounds.width >= 4, bounds.height >= 4,
+                  bounds.contains(cgPoint) else {
+                continue
+            }
+
+            let ownerPID = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value ?? 0
+            let layer = (info[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
+
+            // Topmost visible window under the cursor:
+            if ownerPID == ownPID {
+                return true
+            }
+            // Any popup menu / floating status popover below the menu bar (kCGPopUpMenuWindowLevel = 101, status/modal >= 20).
+            if layer >= 20 {
+                return true
+            }
+            // Active status item's own popover panel (some apps use layer 0..3 compact windows).
+            if activeMenuOwnerPID > 0,
+               ownerPID == activeMenuOwnerPID,
+               (layer >= 3 || (bounds.width <= 960 && bounds.height <= 960)) {
+                return true
+            }
+            // Topmost window is a normal unrelated desktop/app window.
+            return false
+        }
+        return false
+    }
+
     // MARK: - Transient Dismiss Monitors
 
     private func installDismissMonitors() {
@@ -411,9 +555,13 @@ final class GlideBarPanelController {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.panel.isVisible, self.isExpandedPresentation else { return }
+                guard !self.isPresentingMirroredMenu, Date() >= self.suppressDismissUntil else { return }
                 let mouseLocation = NSEvent.mouseLocation
                 if !self.panel.frame.insetBy(dx: -2, dy: -2).contains(mouseLocation) {
                     let clickedMenuBar = self.currentMenuBarAppKitRect.insetBy(dx: -2, dy: -2).contains(mouseLocation)
+                    if !clickedMenuBar && self.isClickInsideActiveMenuOrPopover(atAppKitPoint: mouseLocation) {
+                        return
+                    }
                     self.handleDismissRequest(clickedInsideMenuBar: clickedMenuBar)
                 }
             }
@@ -421,10 +569,13 @@ final class GlideBarPanelController {
 
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             if event.keyCode == 53 { // Escape
-                MainActor.assumeIsolated {
-                    self?.handleDismissRequest(clickedInsideMenuBar: false)
+                let shouldDismiss = MainActor.assumeIsolated { () -> Bool in
+                    guard let self else { return false }
+                    guard !self.isPresentingMirroredMenu, Date() >= self.suppressDismissUntil else { return false }
+                    self.handleDismissRequest(clickedInsideMenuBar: false)
+                    return true
                 }
-                return nil
+                return shouldDismiss ? nil : event
             }
             return event
         }

@@ -70,6 +70,7 @@ final class BarGlideCoordinator {
     private var fullMenusLeadingReservedWidth: CGFloat = 460
     private var isExpandedInlineMode: Bool = false
     private var lastAnchorX: CGFloat?
+    private var suppressMenuBarClickUntil: Date = .distantPast
     private var activeRefreshTask: Task<Void, Never>?
     private var overflowProbeTask: Task<Void, Never>?
     private var screenChangeDebounceTask: Task<Void, Never>?
@@ -766,6 +767,9 @@ final class BarGlideCoordinator {
     /// Invoked shortly after a click in the top menu bar row so BarGlide attaches seamlessly
     /// whenever the user clicks macOS 27's native `«` (`menu-bar-overflow-indicator`) button.
     private func handleMenuBarClick(_ event: MenuBarClickEvent) {
+        guard Date() >= suppressMenuBarClickUntil else {
+            return
+        }
         guard settings.attachToNativeOverflow, permissions.hasAccessibilityPermission else {
             return
         }
@@ -874,12 +878,12 @@ final class BarGlideCoordinator {
             )
         }
 
-        panelController.onSelectItem = { [weak self] item in
-            self?.handleIconClick(item: item, secondary: false)
+        panelController.onSelectItem = { [weak self] item, tileCGFrame in
+            self?.handleIconClick(item: item, tileCGFrame: tileCGFrame, secondary: false)
         }
 
-        panelController.onSecondarySelectItem = { [weak self] item in
-            self?.handleIconClick(item: item, secondary: true)
+        panelController.onSecondarySelectItem = { [weak self] item, tileCGFrame in
+            self?.handleIconClick(item: item, tileCGFrame: tileCGFrame, secondary: true)
         }
 
         panelController.onTogglePinItem = { [weak self] item in
@@ -932,39 +936,80 @@ final class BarGlideCoordinator {
         }
     }
 
-    private func handleIconClick(item: ClassifiedMenuBarItem, secondary: Bool) {
+    private func handleIconClick(item: ClassifiedMenuBarItem, tileCGFrame: CGRect, secondary: Bool) {
         let handle = cachedHandles[item.id]
         let slotFallback = cachedSlotFallbackHandles[item.id]
         let overflow = latestSnapshot?.overflowIndicator
         let overflowElement = cachedOverflowElement
         let targetDisplay = latestSnapshot?.geometry.cgScreenFrame
 
+        let suppressDeadline = Date().addingTimeInterval(0.85)
+        suppressMenuBarClickUntil = suppressDeadline
+        panelController.suppressDismissUntil = suppressDeadline
+        panelController.activeMenuOwnerPID = item.item.ownerPID
+
         if settings.autoCloseAfterClick {
             isExpandedInlineMode = false
             panelController.dismiss(animated: false)
+        } else {
+            panelController.setSelectedItemID(item.id)
         }
 
         Task { [weak self] in
             guard let self else { return }
-            try? await Task.sleep(for: .milliseconds(30))
+            try? await Task.sleep(for: .milliseconds(25))
+            let setClickThrough: @MainActor @Sendable (Bool) -> Void = { [weak self] enabled in
+                self?.panelController.setClickThrough(enabled)
+            }
+            let outcome: MenuBarActionOutcome
             if secondary {
-                _ = await self.actionExecutor.triggerSecondaryAction(
+                outcome = await self.actionExecutor.triggerSecondaryAction(
                     for: item,
                     cachedHandle: handle,
                     slotFallbackHandle: slotFallback,
                     overflowElement: overflowElement,
-                    targetDisplayCGFrame: targetDisplay
+                    targetDisplayCGFrame: targetDisplay,
+                    anchorTileCGFrame: tileCGFrame,
+                    setPanelClickThrough: setClickThrough
                 )
             } else {
-                _ = await self.actionExecutor.triggerPrimaryAction(
+                outcome = await self.actionExecutor.triggerPrimaryAction(
                     for: item,
                     cachedHandle: handle,
                     slotFallbackHandle: slotFallback,
                     overflowIndicator: overflow,
                     overflowElement: overflowElement,
-                    targetDisplayCGFrame: targetDisplay
+                    targetDisplayCGFrame: targetDisplay,
+                    anchorTileCGFrame: tileCGFrame,
+                    setPanelClickThrough: setClickThrough
                 )
             }
+
+            if case .openedMirroredMenu(let mirroredItems, let donorCGFrame, let reopenHandle) = outcome,
+               !mirroredItems.isEmpty,
+               self.panelController.isPresented {
+                let menuDeadline = Date().addingTimeInterval(0.65)
+                self.suppressMenuBarClickUntil = menuDeadline
+                self.panelController.suppressDismissUntil = menuDeadline
+                self.panelController.presentMirroredMenu(mirroredItems, belowTileCGFrame: tileCGFrame) { [weak self] chosen in
+                    guard let self else { return }
+                    let execDeadline = Date().addingTimeInterval(0.85)
+                    self.suppressMenuBarClickUntil = execDeadline
+                    self.panelController.suppressDismissUntil = execDeadline
+                    Task { [weak self] in
+                        guard let self else { return }
+                        await self.actionExecutor.triggerMirroredMenuItem(
+                            chosen,
+                            ownerPID: item.item.ownerPID,
+                            axIdentifier: item.item.axIdentifier,
+                            donorCGFrame: donorCGFrame,
+                            reopenHandle: reopenHandle,
+                            targetDisplayCGFrame: targetDisplay
+                        )
+                    }
+                }
+            }
+
             if !self.isExpandedInlineMode, self.settings.alwaysShowInFreeLeftSpace, let snapshot = self.latestSnapshot {
                 try? await Task.sleep(for: .milliseconds(600))
                 if !self.isExpandedInlineMode {

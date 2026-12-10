@@ -18,6 +18,7 @@ final class BarGlideSettingsTests: XCTestCase {
         XCTAssertTrue(initial.enableClickAndDragPanning)
         XCTAssertEqual(initial.barPlacement, .leftOfNotch)
         XCTAssertEqual(initial.filterMode, .hiddenAndOverflowOnly)
+        XCTAssertFalse(initial.autoCloseAfterClick)
         XCTAssertFalse(initial.showScrollIndicator)
         XCTAssertFalse(initial.showMenuBarStatusIcon)
 
@@ -28,6 +29,7 @@ final class BarGlideSettingsTests: XCTestCase {
         modified.barPlacement = .belowMenuBar
         modified.filterMode = .allItems
         modified.invertMouseWheelDirection = true
+        modified.autoCloseAfterClick = true
         modified.showScrollIndicator = true
         modified.showMenuBarStatusIcon = true
         modified.scrollSensitivity = 9.9
@@ -43,15 +45,17 @@ final class BarGlideSettingsTests: XCTestCase {
         XCTAssertEqual(reloaded.barPlacement, .belowMenuBar)
         XCTAssertEqual(reloaded.filterMode, .allItems)
         XCTAssertTrue(reloaded.invertMouseWheelDirection)
+        XCTAssertTrue(reloaded.autoCloseAfterClick)
         XCTAssertTrue(reloaded.showScrollIndicator)
         XCTAssertTrue(reloaded.showMenuBarStatusIcon)
         XCTAssertEqual(reloaded.scrollSensitivity, 2.5, accuracy: 0.001)
         XCTAssertEqual(reloaded.maxBarWidthRatio, 0.35, accuracy: 0.001)
         XCTAssertTrue(reloaded.pinnedIDSet.contains(MenuBarItemID(rawValue: "com.example.app::id:main")))
 
-        // Backwards-compatible decoding when older JSON lacks `alwaysShowInFreeLeftSpace`
+        // Backwards-compatible decoding when older JSON lacks newer keys
         let legacyJSON = Data(#"{"attachToNativeOverflow":true}"#.utf8)
         let decodedLegacy = try JSONDecoder().decode(BarGlideSettings.self, from: legacyJSON)
         XCTAssertFalse(decodedLegacy.alwaysShowInFreeLeftSpace)
+        XCTAssertFalse(decodedLegacy.autoCloseAfterClick)
     }
 }

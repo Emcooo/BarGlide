@@ -129,4 +129,47 @@ final class ScrollInputMapperTests: XCTestCase {
         XCTAssertFalse(physics.isTrackingGesture)
         XCTAssertTrue(physics.needsAnimationTick)
     }
+
+    func testLogitechThumbWheelHorizontalSubPixelContinuousEventsRevealAndScroll() {
+        let settings = BarGlideSettings(
+            enableMenuBarScrollTrigger: true,
+            mapVerticalWheelToHorizontal: true,
+            invertMouseWheelDirection: false,
+            scrollSensitivity: 1.0
+        )
+
+        // Sub-pixel horizontal tick recovered from FixedPtDeltaAxis2 * 10.0 (phase: .changed, no .ended)
+        let smallHorizontalTick = ScrollWheelSample(
+            deltaX: 0.6,
+            deltaY: 0,
+            isContinuous: true,
+            phase: .changed,
+            momentumPhase: .none
+        )
+        XCTAssertTrue(ScrollInputMapper.shouldRevealBar(for: smallHorizontalTick, settings: settings))
+
+        let thumbWheelScroll = ScrollWheelSample(
+            deltaX: 4.5,
+            deltaY: 0,
+            isContinuous: true,
+            phase: .changed,
+            momentumPhase: .none
+        )
+        XCTAssertEqual(
+            ScrollInputMapper.map(sample: thumbWheelScroll, settings: settings),
+            .continuousDelta(delta: -4.5, isMomentum: false)
+        )
+
+        let thumbWheelRight = ScrollWheelSample(
+            deltaX: -4.5,
+            deltaY: 0,
+            isContinuous: true,
+            phase: .changed,
+            momentumPhase: .none
+        )
+        XCTAssertEqual(
+            ScrollInputMapper.map(sample: thumbWheelRight, settings: settings),
+            .continuousDelta(delta: 4.5, isMomentum: false)
+        )
+    }
 }

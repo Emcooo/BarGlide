@@ -9,15 +9,20 @@ import OSLog
 /// (eliminates SDK macro variance and Swift 6 strict-concurrency issues with C globals).
 enum AXConst {
     static let windows = "AXWindows"
+    static let focusedWindow = "AXFocusedWindow"
+    static let focusedUIElement = "AXFocusedUIElement"
     static let menuBar = "AXMenuBar"
     static let extrasMenuBar = "AXExtrasMenuBar"
     static let parent = "AXParent"
     static let children = "AXChildren"
     static let role = "AXRole"
+    static let subrole = "AXSubrole"
     static let identifier = "AXIdentifier"
     static let title = "AXTitle"
     static let description = "AXDescription"
     static let value = "AXValue"
+    static let enabled = "AXEnabled"
+    static let menuItemMarkChar = "AXMenuItemMarkChar"
     static let position = "AXPosition"
     static let size = "AXSize"
     static let frame = "AXFrame"
@@ -28,11 +33,15 @@ enum AXConst {
     static let buttonRole = "AXButton"
     static let menuBarRole = "AXMenuBar"
     static let menuBarItemRole = "AXMenuBarItem"
+    static let menuRole = "AXMenu"
+    static let menuItemRole = "AXMenuItem"
+    static let popoverRole = "AXPopover"
     static let unknownRole = "AXUnknown"
     static let staticTextRole = "AXStaticText"
 
     static let pressAction = "AXPress"
     static let showMenuAction = "AXShowMenu"
+    static let cancelAction = "AXCancel"
 }
 
 /// Measured horizontal bounds (in global CoreGraphics X) of the active app's menu bar on the left of the notch.

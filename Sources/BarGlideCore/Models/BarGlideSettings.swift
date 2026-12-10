@@ -80,7 +80,7 @@ public struct BarGlideSettings: Codable, Equatable, Sendable {
         mapVerticalWheelToHorizontal: Bool = true,
         invertMouseWheelDirection: Bool = false,
         scrollSensitivity: Double = 1.0,
-        autoCloseAfterClick: Bool = true,
+        autoCloseAfterClick: Bool = false,
         showHoverTooltips: Bool = true,
         showScrollIndicator: Bool = false,
         showMenuBarStatusIcon: Bool = false,
@@ -116,7 +116,7 @@ public struct BarGlideSettings: Codable, Equatable, Sendable {
         self.invertMouseWheelDirection = try container.decodeIfPresent(Bool.self, forKey: .invertMouseWheelDirection) ?? false
         let rawSensitivity = try container.decodeIfPresent(Double.self, forKey: .scrollSensitivity) ?? 1.0
         self.scrollSensitivity = Self.clampedSensitivity(rawSensitivity)
-        self.autoCloseAfterClick = try container.decodeIfPresent(Bool.self, forKey: .autoCloseAfterClick) ?? true
+        self.autoCloseAfterClick = try container.decodeIfPresent(Bool.self, forKey: .autoCloseAfterClick) ?? false
         self.showHoverTooltips = try container.decodeIfPresent(Bool.self, forKey: .showHoverTooltips) ?? true
         self.showScrollIndicator = try container.decodeIfPresent(Bool.self, forKey: .showScrollIndicator) ?? false
         self.showMenuBarStatusIcon = try container.decodeIfPresent(Bool.self, forKey: .showMenuBarStatusIcon) ?? false
@@ -152,8 +152,9 @@ public final class SettingsStore: @unchecked Sendable {
     private let storageKey: String
     private let lock = NSLock()
 
-    // Bumped key so users upgrading receive clean collapsed-by-default Apple menu bar behavior.
-    public static let defaultKey = "com.emcooo.barglide.settings.v3"
+    // Bumped key so users upgrading receive clean collapsed-by-default Apple menu bar behavior
+    // and keep the scrolled strip open when clicking icons.
+    public static let defaultKey = "com.emcooo.barglide.settings.v4"
 
     public init(defaults: UserDefaults = .standard, storageKey: String = SettingsStore.defaultKey) {
         self.defaults = defaults

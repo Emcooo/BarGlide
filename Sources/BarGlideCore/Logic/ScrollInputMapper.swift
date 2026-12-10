@@ -80,8 +80,10 @@ public enum HorizontalScrollCommand: Equatable, Sendable {
 public enum ScrollInputMapper {
     /// Default horizontal distance moved per discrete mouse wheel unit at `sensitivity = 1.0`.
     public static let defaultDiscretePointsPerUnit: CGFloat = 44
-    /// Minimum point delta required before a menu bar scroll opens BarGlide (prevents accidental micro-brushes).
+    /// Minimum point delta required before a vertical continuous menu bar scroll opens BarGlide.
     public static let menuBarRevealThreshold: CGFloat = 1.5
+    /// Lower threshold for explicit horizontal continuous scrolling (e.g. Logitech thumb wheel / Trackpad horizontal swipe).
+    public static let horizontalMenuBarRevealThreshold: CGFloat = 0.5
 
     public static func map(
         sample: ScrollWheelSample,
@@ -178,6 +180,10 @@ public enum ScrollInputMapper {
                 ? max(abs(sample.deltaX), abs(sample.deltaY))
                 : abs(sample.deltaX)
             return magnitude >= 0.1
+        }
+
+        if abs(sample.deltaX) > abs(sample.deltaY) {
+            return abs(sample.deltaX) >= horizontalMenuBarRevealThreshold
         }
 
         let magnitude = settings.mapVerticalWheelToHorizontal

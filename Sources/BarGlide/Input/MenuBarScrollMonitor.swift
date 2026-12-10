@@ -151,18 +151,36 @@ private final class ScrollTapBridge: @unchecked Sendable {
     private static func extractSample(from event: CGEvent) -> ScrollWheelSample {
         let isContinuous = event.getIntegerValueField(.scrollWheelEventIsContinuous) != 0
 
-        let deltaY: CGFloat
-        let deltaX: CGFloat
+        let pointY = event.getDoubleValueField(.scrollWheelEventPointDeltaAxis1)
+        let pointX = event.getDoubleValueField(.scrollWheelEventPointDeltaAxis2)
+        let fixedY = event.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1)
+        let fixedX = event.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2)
+        let lineY = Double(event.getIntegerValueField(.scrollWheelEventDeltaAxis1))
+        let lineX = Double(event.getIntegerValueField(.scrollWheelEventDeltaAxis2))
+
+        var deltaY: CGFloat
+        var deltaX: CGFloat
         if isContinuous {
-            deltaY = CGFloat(event.getDoubleValueField(.scrollWheelEventPointDeltaAxis1))
-            deltaX = CGFloat(event.getDoubleValueField(.scrollWheelEventPointDeltaAxis2))
+            // Logi Options+ thumb-wheel horizontal scrolling (`CUSTOM_HORIZONTAL_SCROLL`) divides pixel
+            // deltas by 10 into `FixedPtDeltaAxis2` and truncates integer `PointDeltaAxis2` to 0 for `< 10px`
+            // ticks; scaling `fixed * 10` recovers exact sub-pixel points while preserving 1:1 Trackpad deltas.
+            let scaledFixedY = fixedY * 10.0
+            let scaledFixedX = fixedX * 10.0
+            deltaY = CGFloat(
+                abs(scaledFixedY) > abs(pointY) ? scaledFixedY : (abs(pointY) > 0.001 ? pointY : lineY * 10.0)
+            )
+            deltaX = CGFloat(
+                abs(scaledFixedX) > abs(pointX) ? scaledFixedX : (abs(pointX) > 0.001 ? pointX : lineX * 10.0)
+            )
         } else {
-            let fixedY = event.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1)
-            let fixedX = event.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2)
-            let lineY = Double(event.getIntegerValueField(.scrollWheelEventDeltaAxis1))
-            let lineX = Double(event.getIntegerValueField(.scrollWheelEventDeltaAxis2))
             deltaY = CGFloat(abs(fixedY) > 0.001 ? fixedY : lineY)
             deltaX = CGFloat(abs(fixedX) > 0.001 ? fixedX : lineX)
+        }
+
+        // Support standard macOS `Shift + Vertical Scroll` -> horizontal scrolling.
+        if event.flags.contains(.maskShift) && abs(deltaX) < 0.001 && abs(deltaY) > 0.001 {
+            deltaX = deltaY
+            deltaY = 0
         }
 
         let rawPhase = UInt(max(0, event.getIntegerValueField(.scrollWheelEventScrollPhase)))
@@ -267,7 +285,7 @@ final class MenuBarScrollMonitor {
 
         guard let port = CGEvent.tapCreate(
             tap: .cgSessionEventTap,
-            place: .headInsertEventTap,
+            place: .tailAppendEventTap,
             options: .defaultTap,
             eventsOfInterest: eventMask,
             callback: callback,

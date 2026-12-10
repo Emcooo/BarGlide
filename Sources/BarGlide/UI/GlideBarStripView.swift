@@ -67,8 +67,8 @@ private final class StripDisplayLinkProxy: NSObject {
 /// - Short click opens the icon's native app menu (`AXPress` / `AXShowMenu`).
 @MainActor
 final class GlideBarStripView: NSView {
-    var onSelectItem: ((ClassifiedMenuBarItem) -> Void)?
-    var onSecondarySelectItem: ((ClassifiedMenuBarItem) -> Void)?
+    var onSelectItem: ((ClassifiedMenuBarItem, CGRect) -> Void)?
+    var onSecondarySelectItem: ((ClassifiedMenuBarItem, CGRect) -> Void)?
     var onTogglePinItem: ((ClassifiedMenuBarItem) -> Void)?
     var onActivateApp: ((DiscoveredMenuBarItem) -> Void)?
     var onHoverItemChanged: ((GlideBarTileModel?, CGRect?) -> Void)?
@@ -94,10 +94,12 @@ final class GlideBarStripView: NSView {
     private var displayLink: CADisplayLink?
     private let displayLinkProxy = StripDisplayLinkProxy()
     private var lastDisplayTimestamp: CFTimeInterval = 0
+    private var continuousGestureIdleTask: Task<Void, Never>?
 
     private var trackingAreaRef: NSTrackingArea?
     private var hoveredIndex: Int?
     private var pressedIndex: Int?
+    private var selectedItemID: MenuBarItemID?
     private var keyboardFocusedIndex: Int?
 
     // Click-and-drag horizontal panning state
@@ -127,6 +129,7 @@ final class GlideBarStripView: NSView {
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -192,6 +195,7 @@ final class GlideBarStripView: NSView {
             physics.jump(to: initialOffset)
             hoveredIndex = nil
             pressedIndex = nil
+            selectedItemID = nil
             keyboardFocusedIndex = nil
             resetDragState()
             onHoverItemChanged?(nil, nil)
@@ -218,6 +222,13 @@ final class GlideBarStripView: NSView {
         needsDisplay = true
         refreshHoverForCurrentMouseLocation()
 
+        if physics.isTrackingGesture {
+            scheduleContinuousGestureIdleEnd()
+        } else {
+            continuousGestureIdleTask?.cancel()
+            continuousGestureIdleTask = nil
+        }
+
         if physics.needsAnimationTick {
             startDisplayLinkIfNeeded()
         } else {
@@ -225,10 +236,33 @@ final class GlideBarStripView: NSView {
         }
     }
 
+    private func scheduleContinuousGestureIdleEnd() {
+        continuousGestureIdleTask?.cancel()
+        continuousGestureIdleTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(160))
+            guard !Task.isCancelled, let self else { return }
+            guard self.physics.isTrackingGesture else { return }
+            self.physics.apply(.gestureEnded)
+            self.needsDisplay = true
+            if self.physics.needsAnimationTick {
+                self.startDisplayLinkIfNeeded()
+            }
+        }
+    }
+
+    func setSelectedItemID(_ id: MenuBarItemID?) {
+        guard selectedItemID != id else { return }
+        selectedItemID = id
+        needsDisplay = true
+    }
+
     func stopAnimations() {
+        continuousGestureIdleTask?.cancel()
+        continuousGestureIdleTask = nil
         stopDisplayLink()
         resetDragState()
         pressedIndex = nil
+        selectedItemID = nil
         hoveredIndex = nil
         isActionButtonHovered = false
     }
@@ -236,9 +270,26 @@ final class GlideBarStripView: NSView {
     // MARK: - Scroll, Click & Mouse-Drag Panning Events
 
     override func scrollWheel(with event: NSEvent) {
+        var deltaX = event.scrollingDeltaX
+        var deltaY = event.scrollingDeltaY
+        if event.hasPreciseScrollingDeltas {
+            let scaledFixedX = event.deltaX * 10.0
+            let scaledFixedY = event.deltaY * 10.0
+            if abs(scaledFixedX) > abs(deltaX) {
+                deltaX = scaledFixedX
+            }
+            if abs(scaledFixedY) > abs(deltaY) {
+                deltaY = scaledFixedY
+            }
+        }
+        if event.modifierFlags.contains(.shift) && abs(deltaX) < 0.001 && abs(deltaY) > 0.001 {
+            deltaX = deltaY
+            deltaY = 0
+        }
+
         let sample = ScrollWheelSample(
-            deltaX: event.scrollingDeltaX,
-            deltaY: event.scrollingDeltaY,
+            deltaX: deltaX,
+            deltaY: deltaY,
             isContinuous: event.hasPreciseScrollingDeltas,
             isDirectionInvertedFromDevice: event.isDirectionInvertedFromDevice,
             phase: ScrollGesturePhase(rawEventPhase: event.phase.rawValue),
@@ -363,10 +414,11 @@ final class GlideBarStripView: NSView {
             return
         }
 
+        let clickedTileRect = tileFrame(at: releasedIndex)
         if event.modifierFlags.contains(.option) {
-            onSecondarySelectItem?(tiles[releasedIndex].classified)
+            onSecondarySelectItem?(tiles[releasedIndex].classified, clickedTileRect)
         } else {
-            onSelectItem?(tiles[releasedIndex].classified)
+            onSelectItem?(tiles[releasedIndex].classified, clickedTileRect)
         }
     }
 
@@ -391,7 +443,7 @@ final class GlideBarStripView: NSView {
             moveKeyboardFocus(delta: 1)
         case 36, 49: // Return / Space
             if let index = keyboardFocusedIndex ?? hoveredIndex, tiles.indices.contains(index) {
-                onSelectItem?(tiles[index].classified)
+                onSelectItem?(tiles[index].classified, tileFrame(at: index))
             }
         default:
             super.keyDown(with: event)
@@ -459,12 +511,19 @@ final class GlideBarStripView: NSView {
 
     @objc private func contextOpenPrimary(_ sender: NSMenuItem) {
         guard let item = sender.representedObject as? ClassifiedMenuBarItem else { return }
-        onSelectItem?(item)
+        onSelectItem?(item, resolvedTileFrame(for: item.id))
     }
 
     @objc private func contextOpenSecondary(_ sender: NSMenuItem) {
         guard let item = sender.representedObject as? ClassifiedMenuBarItem else { return }
-        onSecondarySelectItem?(item)
+        onSecondarySelectItem?(item, resolvedTileFrame(for: item.id))
+    }
+
+    private func resolvedTileFrame(for id: MenuBarItemID) -> CGRect {
+        if let index = tiles.firstIndex(where: { $0.id == id }) {
+            return tileFrame(at: index)
+        }
+        return CGRect(x: bounds.midX - 16, y: 0, width: 32, height: bounds.height)
     }
 
     @objc private func contextTogglePin(_ sender: NSMenuItem) {
@@ -690,17 +749,18 @@ final class GlideBarStripView: NSView {
             let tile = tiles[index]
             let isHovered = hoveredIndex == index && !isDraggingStrip
             let isPressed = pressedIndex == index && !isDraggingStrip
+            let isSelected = selectedItemID == tile.id
             let isFocused = keyboardFocusedIndex == index
 
-            if isPressed || isHovered || isFocused {
+            if isPressed || isSelected || isHovered || isFocused {
                 let highlightInsetY: CGFloat = isInlineInMenuBar ? 4 : 1
                 let highlightPath = NSBezierPath(
                     roundedRect: rect.insetBy(dx: 1, dy: highlightInsetY),
                     xRadius: 5,
                     yRadius: 5
                 )
-                if isPressed {
-                    highlightBaseColor.withAlphaComponent(0.20).setFill()
+                if isPressed || isSelected {
+                    highlightBaseColor.withAlphaComponent(0.22).setFill()
                 } else if isFocused {
                     NSColor.controlAccentColor.withAlphaComponent(0.28).setFill()
                 } else {
