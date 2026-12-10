@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key>
-    <string>de</string>
+    <string>en</string>
     <key>CFBundleDisplayName</key>
     <string>BarGlide</string>
     <key>CFBundleExecutable</key>
@@ -31,10 +31,10 @@
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSHumanReadableCopyright</key>
-    <string>© 2026 Emir Muminović. Lizenziert unter der Apache License 2.0.</string>
+    <string>© 2026 Emir Muminović. Licensed under the Apache License, Version 2.0.</string>
     <key>NSScreenCaptureUsageDescription</key>
-    <string>BarGlide nutzt die Bildschirmaufnahme ausschließlich lokal, um Live-Ausschnitte der Menüleisten-Icons aus MenuBarAgent in der scrollbaren Leiste anzuzeigen.</string>
+    <string>BarGlide uses Screen Recording strictly locally on your Mac to capture crisp 1:1 Retina menu bar icons and the live menu bar wallpaper backdrop.</string>
     <key>NSAccessibilityUsageDescription</key>
-    <string>BarGlide benötigt Bedienungshilfen, um Menüleisten-Icons auszulesen, Scroll-Gesten im Menüleisten-Bereich zu erkennen und angeklickte App-Menüs zu öffnen.</string>
+    <string>BarGlide uses Accessibility locally on your Mac to read status items from MenuBarAgent, detect scroll gestures in the menu bar, and open clicked app menus.</string>
 </dict>
 </plist>

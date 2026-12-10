@@ -1,0 +1,33 @@
+# BarGlide
+
+> BarGlide is an open-source, 100% local native macOS 27+ menu bar utility written in Swift 6 (Apache License 2.0, created by Emir Muminović) that makes hidden and overflowed `com.apple.MenuBarAgent` status icons smoothly scrollable inline to the left of the MacBook notch at 120 Hz using a vertical mouse wheel, Logitech MX Master horizontal thumb wheel (`Logi Options+`), two-finger trackpad swipe, or click-and-drag — keeping the native Apple menu bar untouched when idle and anchoring clicked menus directly beneath the clicked icon.
+
+Base URL: https://github.com/Emcooo/BarGlide/blob/main/
+
+BarGlide solves the macOS 27 MacBook notch menu bar overflow problem without adding a second floating bar beneath the menu bar or cluttering the bar with an extra BarGlide status icon.
+
+- **Target Platform:** macOS 27.0+ (Apple Silicon & Intel Macs with or without a notch; full multi-monitor support).
+- **Primary Problem Solved:** On notched MacBooks running macOS 27, `com.apple.MenuBarAgent` hides overflowing icons behind Apple's `«` overflow indicator and omits the leftmost third-party icons completely when horizontal space runs out. BarGlide expands cleanly inline from the Apple logo (``) to the notch and lets users glide through every icon at 120 Hz ProMotion.
+- **Supported Input Devices:** Vertical mouse scroll wheel (up/down mapped to left/right), Logitech MX Master 3 / 3S horizontal thumb wheel via `Logi Options+` (including sub-pixel fixed-point deltas), `Shift + Scroll Wheel`, two-finger trackpad swipe with momentum and elastic bounce, click-and-drag panning, and keyboard arrow navigation.
+- **In-Place Click & Multi-Monitor Anchoring:** Clicking an icon keeps BarGlide open at the exact scrolled offset (no snap-back to zero), relocates newly opened popovers onto the MacBook display directly beneath the clicked tile, and mirrors off-screen or misplaced standard `NSMenu`s natively below the clicked tile.
+- **Privacy & Performance:** 100% offline, zero network calls, zero analytics or telemetry, 0% idle CPU usage (`CADisplayLink` ticks only while animating), and zero system file modifications.
+- **License & Attribution:** Apache License 2.0 with mandatory Section 4(d) `NOTICE` attribution to **Emir Muminović** (`https://github.com/Emcooo/BarGlide`).
+
+## Documentation
+
+- [README.md](README.md): Complete overview, feature showcase, comparison with native macOS 27 overflow and traditional menu bar managers, controls table, local build instructions, architecture diagram, FAQ, and license attribution.
+- [CITATION.cff](CITATION.cff): Machine-readable Citation File Format (CFF 1.2.0) software metadata, authorship, keywords, and license record.
+- [CLAUDE.md](CLAUDE.md): Contributor and AI coding assistant guide (`AGENTS.md` symlink) covering module layout, local build/test commands, and macOS 27 engineering rules.
+
+## Architecture & Source
+
+- [project.yml](project.yml): XcodeGen specification defining `BarGlideCore` framework, `BarGlide` macOS application (`LSUIElement`), and `BarGlideTests` XCTest suite.
+- [Sources/BarGlideCore](Sources/BarGlideCore): Pure, unit-tested Swift 6 core logic (`BarLayoutCalculator`, `ScreenMenuBarGeometry`, `MenuBarItemClassifier`, `SlotMetadataMatcher`, `ScrollInputMapper`, `ScrollPhysicsEngine`, `SystemItemSymbolMapper`).
+- [Sources/BarGlide](Sources/BarGlide): Native AppKit/SwiftUI macOS 27 app (`MenuBarAXService`, `MenuBarCaptureService`, `MenuBarScrollMonitor`, `MenuBarActionExecutor`, `GlideBarPanelController`, `GlideBarStripView`, `SettingsView`).
+- [Tests/BarGlideTests](Tests/BarGlideTests): Local XCTest unit tests covering geometry, coordinate conversion, classification, Logitech/trackpad scroll mapping, physics, and settings persistence.
+- [Scripts/install-and-run.sh](Scripts/install-and-run.sh): One-command local project generation, build, unit tests, stable local Apple Development code-signing, installation to `/Applications/BarGlide.app`, and launch.
+
+## License & Attribution
+
+- [LICENSE](LICENSE): Full Apache License, Version 2.0 terms granting free use, modification, and redistribution.
+- [NOTICE](NOTICE): Mandatory Apache-2.0 Section 4(d) attribution notice crediting Emir Muminović (`https://github.com/Emcooo/BarGlide`) that must be preserved in all redistributions and derivative works.
