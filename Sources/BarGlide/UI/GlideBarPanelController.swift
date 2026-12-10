@@ -194,12 +194,13 @@ final class GlideBarPanelController {
         Date().timeIntervalSince(lastToggleTimestamp) > 0.22
     }
 
-    /// Presents or updates the strip with seamless inline menu-bar chrome (or optional floating chrome).
+    /// Presents or updates the strip with pixel-exact inline wallpaper matching (zero white box, zero chrome).
     func present(
         state: GlideBarContentState,
         geometry: ScreenMenuBarGeometry,
         settings: BarGlideSettings,
-        backdropSample: MenuBarBackdropSample?,
+        backdropCapture: MenuBarBackdropCapture?,
+        leadingReservedWidth: CGFloat,
         anchorAppKitX: CGFloat?,
         resetScroll: Bool
     ) {
@@ -208,11 +209,14 @@ final class GlideBarPanelController {
         currentScreenFrame = geometry.appKitScreenFrame
 
         let itemCount: Int
+        let contentWidthOverride: CGFloat?
         switch state {
         case .items(let tiles):
             itemCount = tiles.count
+            contentWidthOverride = GlideBarContentState.totalContentWidth(for: tiles)
         case .empty, .missingAccessibility:
             itemCount = 0
+            contentWidthOverride = nil
         }
 
         let layout = BarLayoutCalculator.calculate(
@@ -220,18 +224,20 @@ final class GlideBarPanelController {
             geometry: geometry,
             placement: settings.barPlacement,
             anchorAppKitX: anchorAppKitX,
-            maxWidthRatio: settings.maxBarWidthRatio
+            maxWidthRatio: settings.maxBarWidthRatio,
+            leadingReservedWidth: leadingReservedWidth,
+            contentWidthOverride: contentWidthOverride
         )
 
         let wasVisible = panel.isVisible
-        applySurfaceChrome(isInline: layout.isInlineInMenuBar, backdropSample: backdropSample)
+        applySurfaceChrome(isInline: layout.isInlineInMenuBar, backdropCapture: backdropCapture)
 
         panel.setFrame(layout.appKitFrame, display: true)
         stripView.configure(
             state: state,
             settings: settings,
             isInlineInMenuBar: layout.isInlineInMenuBar,
-            backdropColor: backdropSample?.nsColor,
+            backdropCapture: backdropCapture,
             resetScroll: resetScroll || !wasVisible
         )
 
@@ -292,23 +298,29 @@ final class GlideBarPanelController {
 
     // MARK: - Surface Appearance
 
-    private func applySurfaceChrome(isInline: Bool, backdropSample: MenuBarBackdropSample?) {
+    private func applySurfaceChrome(isInline: Bool, backdropCapture: MenuBarBackdropCapture?) {
         if isInline {
             panel.hasShadow = false
-            effectView.material = .menu
             effectView.layer?.cornerRadius = 0
             effectView.layer?.borderWidth = 0
             effectView.layer?.borderColor = nil
 
-            if let backdropSample {
-                panel.appearance = NSAppearance(named: backdropSample.isDark ? .darkAqua : .aqua)
+            if let backdropCapture {
+                // Exact 1:1 Retina wallpaper image is drawn opaquely inside `stripView` — keep effectView unobtrusive.
+                effectView.material = .hudWindow
+                effectView.state = .inactive
+                panel.appearance = NSAppearance(named: backdropCapture.isDark ? .darkAqua : .aqua)
             } else {
-                panel.appearance = nil
+                // Fallback when Screen Recording permission is not yet active: sleek translucent dark glass, NEVER bright white.
+                effectView.material = .hudWindow
+                effectView.state = .active
+                panel.appearance = NSAppearance(named: .darkAqua)
             }
         } else {
             panel.hasShadow = true
             panel.appearance = nil
             effectView.material = .hudWindow
+            effectView.state = .active
             effectView.layer?.cornerRadius = 11
             effectView.layer?.borderWidth = 0.75
             effectView.layer?.borderColor = NSColor.labelColor.withAlphaComponent(0.14).cgColor

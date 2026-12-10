@@ -267,4 +267,62 @@ final class MenuBarItemClassifierTests: XCTestCase {
         XCTAssertTrue(OverflowIndicatorInfo.inferExpanded(fromDescription: "Ausgeblendete Menüleistenobjekte ausblenden"))
         XCTAssertTrue(OverflowIndicatorInfo.inferExpanded(fromDescription: "Menüleistenobjekte verbergen"))
     }
+
+    func testPreservesMultipleSeparateOneDriveAccountsSideBySide() {
+        let geometry = notchedGeometry()
+        let rawItems: [DiscoveredMenuBarItem] = [
+            DiscoveredMenuBarItem(
+                id: MenuBarItemID(bundleIdentifier: "com.microsoft.OneDrive", ownerName: "OneDrive", axIdentifier: "Item-0", title: "OneDrive", occurrenceIndex: 0),
+                ownerPID: 701,
+                bundleIdentifier: "com.microsoft.OneDrive",
+                ownerName: "OneDrive",
+                title: "OneDrive",
+                axDescription: "OneDrive",
+                axIdentifier: "Item-0",
+                cgFrame: CGRect(x: 240, y: 6, width: 28, height: 24),
+                isSystemItem: false,
+                supportsPress: true,
+                supportsShowMenu: true,
+                discoverySource: .extrasMenuBar
+            ),
+            DiscoveredMenuBarItem(
+                id: MenuBarItemID(bundleIdentifier: "com.microsoft.OneDrive", ownerName: "OneDrive", axIdentifier: "Item-0", title: "OneDrive", occurrenceIndex: 1),
+                ownerPID: 702,
+                bundleIdentifier: "com.microsoft.OneDrive",
+                ownerName: "OneDrive",
+                title: "OneDrive",
+                axDescription: "OneDrive",
+                axIdentifier: "Item-0",
+                cgFrame: CGRect(x: 274, y: 6, width: 28, height: 24),
+                isSystemItem: false,
+                supportsPress: true,
+                supportsShowMenu: true,
+                discoverySource: .extrasMenuBar
+            ),
+            DiscoveredMenuBarItem(
+                id: MenuBarItemID(bundleIdentifier: "com.microsoft.OneDrive", ownerName: "OneDrive", axIdentifier: "Item-0", title: "OneDrive", occurrenceIndex: 2),
+                ownerPID: 703,
+                bundleIdentifier: "com.microsoft.OneDrive",
+                ownerName: "OneDrive",
+                title: "OneDrive",
+                axDescription: "OneDrive",
+                axIdentifier: "Item-0",
+                cgFrame: CGRect(x: 308, y: 6, width: 28, height: 24),
+                isSystemItem: false,
+                supportsPress: true,
+                supportsShowMenu: true,
+                discoverySource: .extrasMenuBar
+            )
+        ]
+
+        let snapshot = MenuBarItemClassifier.classify(
+            rawItems: rawItems,
+            geometry: geometry,
+            overflowIndicator: nil,
+            pinnedIDs: [],
+            preferredPositions: [:]
+        )
+
+        XCTAssertEqual(snapshot.scrollableItems.count, 3)
+    }
 }

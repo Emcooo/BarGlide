@@ -4,7 +4,7 @@ import CoreGraphics
 import Foundation
 import QuartzCore
 
-/// Renderable tile data combining a classified menu bar item with its resolved Retina `NSImage`.
+/// Renderable tile data combining a classified menu bar item with its resolved 1:1 Retina `NSImage`.
 @MainActor
 struct GlideBarTileModel {
     let classified: ClassifiedMenuBarItem
@@ -15,6 +15,14 @@ struct GlideBarTileModel {
     var id: MenuBarItemID { classified.id }
     var displayName: String { classified.item.displayName }
     var isPinned: Bool { classified.isPinnedRightOfNotch }
+
+    /// Native horizontal width of this tile in points (preserves true macOS menu bar icon widths like `40W 75°`, `↑ 37`, `DE`).
+    var naturalTileWidth: CGFloat {
+        if isLiveCapture && image.size.width >= 10 {
+            return min(180, max(24, ceil(image.size.width)))
+        }
+        return 28
+    }
 }
 
 /// Content state displayed inside `GlideBarStripView`.
@@ -23,6 +31,14 @@ enum GlideBarContentState {
     case missingAccessibility
     case empty(totalVisibleCount: Int)
     case items([GlideBarTileModel])
+
+    static func totalContentWidth(for tiles: [GlideBarTileModel], metrics: BarLayoutMetrics = .default) -> CGFloat {
+        guard !tiles.isEmpty else { return metrics.emptyStateWidth }
+        let tileSpacing: CGFloat = 2
+        let tilesSum = tiles.reduce(CGFloat(0)) { $0 + $1.naturalTileWidth }
+        let gaps = CGFloat(max(0, tiles.count - 1)) * tileSpacing
+        return tilesSum + gaps + metrics.horizontalPadding * 2
+    }
 }
 
 /// Weak proxy breaking retain cycles between `CADisplayLink` and `GlideBarStripView`.
@@ -36,14 +52,18 @@ private final class StripDisplayLinkProxy: NSObject {
     }
 }
 
-/// High-FPS horizontal scrollable icon strip backed by `ScrollPhysicsEngine` and `CADisplayLink`.
+/// Pixel-exact, zero-chrome horizontal scrollable icon strip backed by `ScrollPhysicsEngine` and `CADisplayLink`.
+///
+/// Visual design:
+/// - Draws the exact 1:1 Retina wallpaper/menu-bar backdrop image captured behind the strip (NEVER an opaque white bar).
+/// - Renders live-captured menu bar icons at their exact 1:1 native Retina dimensions and spacing (NEVER shrunk).
+/// - No scrollbar by default; icons dissolve seamlessly into the wallpaper via an alpha mask at scroll edges.
 ///
 /// Interactions:
 /// - Vertical mouse wheel (up/down) smoothly glides horizontally (left/right).
 /// - Trackpad two-finger horizontal swipe tracks 1:1 with natural OS momentum and edge rubber-banding.
 /// - Click-and-drag with the mouse pans horizontally 1:1 and coasts smoothly with inertia on release.
 /// - Short click opens the icon's native app menu (`AXPress` / `AXShowMenu`).
-/// - No scrollbar rendered by default; clean subtle edge fade when additional icons lie off-screen.
 @MainActor
 final class GlideBarStripView: NSView {
     var onSelectItem: ((ClassifiedMenuBarItem) -> Void)?
@@ -58,11 +78,15 @@ final class GlideBarStripView: NSView {
     var onRequestDismiss: (() -> Void)?
 
     private let metrics: BarLayoutMetrics
+    private let inlineTileSpacing: CGFloat = 2
     private var settings: BarGlideSettings = BarGlideSettings()
     private var contentState: GlideBarContentState = .empty(totalVisibleCount: 0)
     private var tiles: [GlideBarTileModel] = []
+    private var tileOffsetsX: [CGFloat] = []
+    private var cachedContentWidth: CGFloat = 0
     private var isInlineInMenuBar: Bool = true
-    private var backdropColor: NSColor?
+    private var backdropImage: NSImage?
+    private var backdropIsDark: Bool = true
 
     private var physics = ScrollPhysicsEngine()
     private var displayLink: CADisplayLink?
@@ -135,13 +159,19 @@ final class GlideBarStripView: NSView {
         state: GlideBarContentState,
         settings: BarGlideSettings,
         isInlineInMenuBar: Bool,
-        backdropColor: NSColor?,
+        backdropCapture: MenuBarBackdropCapture?,
         resetScroll: Bool
     ) {
         self.contentState = state
         self.settings = settings
         self.isInlineInMenuBar = isInlineInMenuBar
-        self.backdropColor = backdropColor
+        if let backdropCapture {
+            self.backdropImage = NSImage(cgImage: backdropCapture.cgImage, size: backdropCapture.logicalPointSize)
+            self.backdropIsDark = backdropCapture.isDark
+        } else {
+            self.backdropImage = nil
+            self.backdropIsDark = true
+        }
 
         switch state {
         case .items(let newTiles):
@@ -150,11 +180,14 @@ final class GlideBarStripView: NSView {
             self.tiles = []
         }
 
+        rebuildTilePositions()
         recalculateMaxScrollOffset()
+
         if resetScroll {
-            // In inline left-of-notch mode when scrollable, start at the rightmost icons closest to the notch
-            // (or offset 0 so the user naturally glides leftward/rightward — offset 0 puts the primary overflow items right in view).
-            physics.jump(to: 0)
+            // Start aligned to the right-most icons (closest to the notch, matching macOS 27's native layout)
+            // when scrollable so the user immediately sees the exact same icons they expect and can scroll left/right.
+            let initialOffset = isInlineInMenuBar ? physics.maxOffset : 0
+            physics.jump(to: initialOffset)
             hoveredIndex = nil
             pressedIndex = nil
             keyboardFocusedIndex = nil
@@ -485,30 +518,43 @@ final class GlideBarStripView: NSView {
         }
     }
 
-    // MARK: - Layout & Hit Testing
+    // MARK: - Variable-Width Native Layout & Hit Testing
+
+    private func rebuildTilePositions() {
+        var origins: [CGFloat] = []
+        origins.reserveCapacity(tiles.count)
+        var cursor = metrics.horizontalPadding
+        for (idx, tile) in tiles.enumerated() {
+            origins.append(cursor)
+            cursor += tile.naturalTileWidth
+            if idx + 1 < tiles.count {
+                cursor += inlineTileSpacing
+            }
+        }
+        tileOffsetsX = origins
+        cachedContentWidth = tiles.isEmpty ? metrics.emptyStateWidth : (cursor + metrics.horizontalPadding)
+    }
 
     private func recalculateMaxScrollOffset() {
-        let contentWidth = metrics.contentWidth(forItemCount: tiles.count)
-        let maxOffset = max(0, contentWidth - bounds.width)
+        let maxOffset = max(0, cachedContentWidth - bounds.width)
         physics.updateMaxOffset(maxOffset)
     }
 
-    /// Leading offset used when all icons fit inside the inline left-of-notch strip:
-    /// aligns icons cleanly toward the notch on the right (matching macOS 27's native overflow feel).
+    /// Aligns non-scrollable inline icons flush toward the notch on the right (matching macOS 27's native layout).
     private var nonScrollableLeadingInset: CGFloat {
         guard isInlineInMenuBar, physics.maxOffset <= 0.5 else { return 0 }
-        let contentWidth = metrics.contentWidth(forItemCount: tiles.count)
-        return max(0, (bounds.width - contentWidth).rounded())
+        return max(0, (bounds.width - cachedContentWidth).rounded())
     }
 
     private func tileFrame(at index: Int) -> CGRect {
-        let x = nonScrollableLeadingInset
-            + metrics.horizontalPadding
-            + CGFloat(index) * (metrics.tileWidth + metrics.tileSpacing)
-            - physics.currentOffset
-        let effectiveTileHeight = min(metrics.tileHeight, max(20, bounds.height - 4))
-        let y = ((bounds.height - effectiveTileHeight) * 0.5).rounded()
-        return CGRect(x: x, y: y, width: metrics.tileWidth, height: effectiveTileHeight)
+        guard tiles.indices.contains(index), tileOffsetsX.indices.contains(index) else {
+            return .zero
+        }
+        let tile = tiles[index]
+        let x = nonScrollableLeadingInset + tileOffsetsX[index] - physics.currentOffset
+        let tileHeight = isInlineInMenuBar ? bounds.height : min(metrics.tileHeight, max(20, bounds.height - 4))
+        let y = ((bounds.height - tileHeight) * 0.5).rounded()
+        return CGRect(x: x, y: y, width: tile.naturalTileWidth, height: tileHeight)
     }
 
     private func tileIndex(at point: CGPoint) -> Int? {
@@ -567,8 +613,8 @@ final class GlideBarStripView: NSView {
         let next = max(0, min(tiles.count - 1, current + delta))
         keyboardFocusedIndex = next
 
-        let contentX = metrics.horizontalPadding + CGFloat(next) * (metrics.tileWidth + metrics.tileSpacing)
-        physics.revealRange(minX: contentX, maxX: contentX + metrics.tileWidth, viewportWidth: bounds.width)
+        let contentX = tileOffsetsX[next]
+        physics.revealRange(minX: contentX, maxX: contentX + tiles[next].naturalTileWidth, viewportWidth: bounds.width)
         if physics.needsAnimationTick {
             startDisplayLinkIfNeeded()
         }
@@ -576,16 +622,22 @@ final class GlideBarStripView: NSView {
         needsDisplay = true
     }
 
-    // MARK: - Drawing
+    // MARK: - Pixel-Exact Drawing
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
 
-        // Seamless opaque menu bar backdrop in inline mode prevents underlying clipped MenuBarAgent icons from ghosting through.
-        if isInlineInMenuBar {
-            let fillColor = backdropColor ?? NSColor.windowBackgroundColor.withAlphaComponent(0.96)
-            fillColor.setFill()
-            dirtyRect.fill()
+        // Draw the pixel-exact 1:1 Retina wallpaper/menubar backdrop strip behind our scrolling icons.
+        // Never draw an opaque solid white rectangle!
+        if isInlineInMenuBar, let backdropImage {
+            backdropImage.draw(
+                in: bounds,
+                from: .zero,
+                operation: .copy,
+                fraction: 1.0,
+                respectFlipped: true,
+                hints: nil
+            )
         }
 
         switch contentState {
@@ -613,6 +665,17 @@ final class GlideBarStripView: NSView {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
         emptyActionButtonRect = .zero
 
+        let needsLeadingFade = physics.maxOffset > 0.5 && physics.currentOffset > 1.0
+        let needsTrailingFade = physics.maxOffset > 0.5 && physics.currentOffset < physics.maxOffset - 1.0
+        let usesEdgeMask = needsLeadingFade || needsTrailingFade
+
+        if usesEdgeMask {
+            context.beginTransparencyLayer(auxiliaryInfo: nil)
+        }
+
+        let highlightBaseColor: NSColor = backdropIsDark ? .white : .black
+        let templateTintColor: NSColor = backdropIsDark ? .white : .black
+
         for index in tiles.indices {
             let rect = tileFrame(at: index)
             if rect.maxX < -4 { continue }
@@ -624,28 +687,41 @@ final class GlideBarStripView: NSView {
             let isFocused = keyboardFocusedIndex == index
 
             if isPressed || isHovered || isFocused {
-                let highlightPath = NSBezierPath(roundedRect: rect.insetBy(dx: 1, dy: 1), xRadius: 5, yRadius: 5)
+                let highlightInsetY: CGFloat = isInlineInMenuBar ? 4 : 1
+                let highlightPath = NSBezierPath(
+                    roundedRect: rect.insetBy(dx: 1, dy: highlightInsetY),
+                    xRadius: 5,
+                    yRadius: 5
+                )
                 if isPressed {
-                    NSColor.labelColor.withAlphaComponent(0.18).setFill()
+                    highlightBaseColor.withAlphaComponent(0.20).setFill()
                 } else if isFocused {
-                    NSColor.controlAccentColor.withAlphaComponent(0.20).setFill()
+                    NSColor.controlAccentColor.withAlphaComponent(0.28).setFill()
                 } else {
-                    NSColor.labelColor.withAlphaComponent(0.10).setFill()
+                    highlightBaseColor.withAlphaComponent(0.12).setFill()
                 }
                 highlightPath.fill()
             }
 
-            let maxIconSide: CGFloat = tile.isLiveCapture ? 22 : 17
             let sourceSize = tile.image.size
             let drawSize: CGSize
-            if sourceSize.width > 0 && sourceSize.height > 0 {
-                let scale = min(maxIconSide / sourceSize.width, (rect.height - 4) / sourceSize.height, 1.0)
+            if tile.isLiveCapture && sourceSize.width > 0 && sourceSize.height > 0 {
+                // Draw live-captured MenuBarAgent Retina icons at their EXACT 1:1 native size (never artificially shrunk!).
+                let heightLimit = bounds.height
+                let scale = sourceSize.height > heightLimit ? (heightLimit / sourceSize.height) : 1.0
                 drawSize = CGSize(
-                    width: max(12, (sourceSize.width * scale).rounded()),
-                    height: max(12, (sourceSize.height * scale).rounded())
+                    width: (sourceSize.width * scale).rounded(),
+                    height: (sourceSize.height * scale).rounded()
+                )
+            } else if sourceSize.width > 0 && sourceSize.height > 0 {
+                let maxSide: CGFloat = 20
+                let scale = min(maxSide / sourceSize.width, (bounds.height - 6) / sourceSize.height, 1.0)
+                drawSize = CGSize(
+                    width: max(14, (sourceSize.width * scale).rounded()),
+                    height: max(14, (sourceSize.height * scale).rounded())
                 )
             } else {
-                drawSize = CGSize(width: 17, height: 17)
+                drawSize = CGSize(width: 18, height: 18)
             }
 
             let iconRect = CGRect(
@@ -659,54 +735,55 @@ final class GlideBarStripView: NSView {
                 drawTintedTemplateImage(
                     tile.image,
                     in: iconRect,
-                    color: NSColor.labelColor.withAlphaComponent(isPressed ? 0.78 : 0.95),
+                    color: templateTintColor.withAlphaComponent(isPressed ? 0.78 : 0.96),
                     context: context
                 )
             } else {
-                tile.image.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: isPressed ? 0.8 : 1.0)
+                tile.image.draw(
+                    in: iconRect,
+                    from: .zero,
+                    operation: .sourceOver,
+                    fraction: isPressed ? 0.80 : 1.0,
+                    respectFlipped: true,
+                    hints: nil
+                )
             }
         }
 
-        // Subtle edge fades (no scrollbar unless user explicitly turns it on in Settings).
-        if physics.maxOffset > 0.5 {
-            drawSubtleEdgeFades(in: context)
-            if settings.showScrollIndicator {
-                drawScrollIndicatorThumb()
+        // Dissolve icons seamlessly into the real wallpaper at the edges using alpha masking (zero solid-color smear).
+        if usesEdgeMask {
+            let fadeWidth: CGFloat = 16
+            if needsLeadingFade {
+                applyEdgeAlphaMask(
+                    in: context,
+                    rect: CGRect(x: 0, y: 0, width: fadeWidth, height: bounds.height),
+                    transparentAtStart: true
+                )
             }
+            if needsTrailingFade {
+                applyEdgeAlphaMask(
+                    in: context,
+                    rect: CGRect(x: bounds.width - fadeWidth, y: 0, width: fadeWidth, height: bounds.height),
+                    transparentAtStart: false
+                )
+            }
+            context.endTransparencyLayer()
+        }
+
+        // Scrollbar remains off by default; only drawn if user explicitly enables it in Settings.
+        if physics.maxOffset > 0.5 && settings.showScrollIndicator {
+            drawScrollIndicatorThumb()
         }
     }
 
-    private func drawSubtleEdgeFades(in context: CGContext) {
-        let baseColor = backdropColor ?? NSColor.windowBackgroundColor
-        let edgeWidth: CGFloat = 18
-
-        if physics.currentOffset > 1.0 {
-            drawEdgeGradient(
-                in: context,
-                rect: CGRect(x: 0, y: 0, width: edgeWidth, height: bounds.height),
-                baseColor: baseColor,
-                leadingToTrailing: true
-            )
-        }
-        if physics.currentOffset < physics.maxOffset - 1.0 {
-            drawEdgeGradient(
-                in: context,
-                rect: CGRect(x: bounds.width - edgeWidth, y: 0, width: edgeWidth, height: bounds.height),
-                baseColor: baseColor,
-                leadingToTrailing: false
-            )
-        }
-    }
-
-    private func drawEdgeGradient(
+    private func applyEdgeAlphaMask(
         in context: CGContext,
         rect: CGRect,
-        baseColor: NSColor,
-        leadingToTrailing: Bool
+        transparentAtStart: Bool
     ) {
-        let solid = baseColor.withAlphaComponent(0.92).cgColor
-        let clear = baseColor.withAlphaComponent(0.0).cgColor
-        let colors = (leadingToTrailing ? [solid, clear] : [clear, solid]) as CFArray
+        let clear = CGColor(red: 0, green: 0, blue: 0, alpha: 0)
+        let opaque = CGColor(red: 0, green: 0, blue: 0, alpha: 1)
+        let colors = (transparentAtStart ? [clear, opaque] : [opaque, clear]) as CFArray
         guard let gradient = CGGradient(
             colorsSpace: CGColorSpaceCreateDeviceRGB(),
             colors: colors,
@@ -714,8 +791,10 @@ final class GlideBarStripView: NSView {
         ) else {
             return
         }
+
         context.saveGState()
         context.clip(to: rect)
+        context.setBlendMode(.destinationIn)
         context.drawLinearGradient(
             gradient,
             start: CGPoint(x: rect.minX, y: rect.midY),
@@ -726,32 +805,34 @@ final class GlideBarStripView: NSView {
     }
 
     private func drawScrollIndicatorThumb() {
-        let trackInset: CGFloat = 14
+        let trackInset: CGFloat = 12
         let trackWidth = max(24, bounds.width - trackInset * 2)
-        let contentWidth = max(bounds.width, metrics.contentWidth(forItemCount: tiles.count))
+        let contentWidth = max(bounds.width, cachedContentWidth)
         let thumbWidth = max(22, trackWidth * (bounds.width / contentWidth))
         let travel = max(0, trackWidth - thumbWidth)
         let thumbX = trackInset + travel * physics.normalizedProgress
         let thumbRect = CGRect(x: thumbX, y: bounds.height - 3.0, width: thumbWidth, height: 1.8)
 
-        NSColor.labelColor.withAlphaComponent(0.24).setFill()
+        let thumbColor: NSColor = backdropIsDark ? .white : .black
+        thumbColor.withAlphaComponent(0.32).setFill()
         NSBezierPath(roundedRect: thumbRect, xRadius: 1, yRadius: 1).fill()
     }
 
     private func drawInlineStatus(symbol: String, message: String, buttonTitle: String) {
-        let padding: CGFloat = 12
+        let padding: CGFloat = 10
         let iconSize: CGFloat = 14
+        let fgColor: NSColor = backdropIsDark ? .white.withAlphaComponent(0.88) : .labelColor
 
         if let context = NSGraphicsContext.current?.cgContext,
            let symbolImage = NSImage(systemSymbolName: symbol, accessibilityDescription: message) {
             let iconRect = CGRect(x: padding, y: bounds.midY - iconSize * 0.5, width: iconSize, height: iconSize)
-            drawTintedTemplateImage(symbolImage, in: iconRect, color: .secondaryLabelColor, context: context)
+            drawTintedTemplateImage(symbolImage, in: iconRect, color: fgColor, context: context)
         }
 
         let buttonFont = NSFont.systemFont(ofSize: 11, weight: .medium)
         let buttonAttrs: [NSAttributedString.Key: Any] = [
             .font: buttonFont,
-            .foregroundColor: NSColor.controlAccentColor
+            .foregroundColor: fgColor
         ]
         let buttonText = buttonTitle as NSString
         let buttonTextSize = buttonText.size(withAttributes: buttonAttrs)
@@ -765,8 +846,9 @@ final class GlideBarStripView: NSView {
         )
         emptyActionButtonRect = buttonRect
 
+        let pillBase: NSColor = backdropIsDark ? .white : .black
         let buttonPath = NSBezierPath(roundedRect: buttonRect, xRadius: 5, yRadius: 5)
-        NSColor.controlAccentColor.withAlphaComponent(isActionButtonHovered ? 0.22 : 0.13).setFill()
+        pillBase.withAlphaComponent(isActionButtonHovered ? 0.24 : 0.14).setFill()
         buttonPath.fill()
 
         buttonText.draw(
@@ -783,7 +865,7 @@ final class GlideBarStripView: NSView {
         paragraph.lineBreakMode = .byTruncatingTail
         let textAttrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 12, weight: .regular),
-            .foregroundColor: NSColor.secondaryLabelColor,
+            .foregroundColor: fgColor,
             .paragraphStyle: paragraph
         ]
         let attributedMessage = NSAttributedString(string: message, attributes: textAttrs)
@@ -805,7 +887,7 @@ final class GlideBarStripView: NSView {
     ) {
         var proposedRect = NSRect(origin: .zero, size: rect.size)
         guard let cgImage = image.cgImage(forProposedRect: &proposedRect, context: nil, hints: nil) else {
-            image.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1.0)
+            image.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: nil)
             return
         }
 

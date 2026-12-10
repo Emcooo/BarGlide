@@ -95,13 +95,22 @@ public enum MenuBarItemClassifier {
     }
 
     private static func matchesSameItem(_ lhs: DiscoveredMenuBarItem, _ rhs: DiscoveredMenuBarItem) -> Bool {
+        let lhsOnRow = isOnMenuBarRowFrame(lhs.cgFrame)
+        let rhsOnRow = isOnMenuBarRowFrame(rhs.cgFrame)
+
+        // Two physically distinct on-row icons sitting side-by-side (> 12pt apart) are always separate items
+        // (for example multiple OneDrive accounts or Stats CPU + RAM monitors).
+        if lhsOnRow && rhsOnRow && abs(lhs.cgFrame.minX - rhs.cgFrame.minX) > 12 {
+            return false
+        }
+
         if lhs.id == rhs.id {
             return true
         }
 
         let sameOwner: Bool = {
-            if lhs.ownerPID > 0, lhs.ownerPID == rhs.ownerPID {
-                return true
+            if lhs.ownerPID > 0 && rhs.ownerPID > 0 {
+                return lhs.ownerPID == rhs.ownerPID
             }
             if let lb = lhs.bundleIdentifier, let rb = rhs.bundleIdentifier, !lb.isEmpty, lb == rb {
                 return true
@@ -125,7 +134,7 @@ public enum MenuBarItemClassifier {
             }
         }
 
-        // 2. Semantic identity match for the same owning app (catches duplicates when one source reports
+        // 2. Semantic identity match for the same owning process (catches duplicates when one source reports
         //    an off-row/zero frame or different synthetic occurrence suffix).
         if sameOwner {
             let lhsAXID = normalized(lhs.axIdentifier)
@@ -137,24 +146,18 @@ public enum MenuBarItemClassifier {
             let lhsLabel = normalized(lhs.axDescription) ?? normalized(lhs.title)
             let rhsLabel = normalized(rhs.axDescription) ?? normalized(rhs.title)
             if let lhsLabel, let rhsLabel, lhsLabel == rhsLabel {
-                // If both have distinct non-overlapping on-row frames, they are genuinely separate icons
-                // from the same app (e.g. two Stats monitors). Otherwise collapse duplicates.
-                if isOnMenuBarRowFrame(lhs.cgFrame) && isOnMenuBarRowFrame(rhs.cgFrame)
-                    && abs(lhs.cgFrame.minX - rhs.cgFrame.minX) > 12 {
-                    return false
-                }
                 return true
             }
 
             // If one entry came from MenuBarAgent and the other from AXExtrasMenuBar for the same app
             // and at least one lacks an on-row frame or distinct identifier, merge them instead of doubling.
             if lhs.discoverySource != rhs.discoverySource
-                && (!(isOnMenuBarRowFrame(lhs.cgFrame) && isOnMenuBarRowFrame(rhs.cgFrame)) || lhsAXID == nil || rhsAXID == nil) {
+                && (!(lhsOnRow && rhsOnRow) || lhsAXID == nil || rhsAXID == nil) {
                 return true
             }
 
             // If both entries are off-row/zero-frame for the same app with no distinguishing identifiers, collapse them.
-            if !isOnMenuBarRowFrame(lhs.cgFrame) && !isOnMenuBarRowFrame(rhs.cgFrame)
+            if !lhsOnRow && !rhsOnRow
                 && lhsAXID == nil && rhsAXID == nil && lhsLabel == nil && rhsLabel == nil {
                 return true
             }

@@ -101,6 +101,45 @@ final class MenuBarAXService: Sendable {
         }.value
     }
 
+    /// Measures the right edge (global CoreGraphics X) of the frontmost app's ` + AppName`
+    /// items on the menu bar so BarGlide's inline strip never covers the Apple logo or active app title.
+    func measureFrontmostAppTitleEndCGX(forDisplayCGFrame displayCGFrame: CGRect) async -> CGFloat? {
+        guard AXIsProcessTrusted(), !Self.isSessionLocked() else { return nil }
+
+        let frontPID = await MainActor.run {
+            NSWorkspace.shared.frontmostApplication?.processIdentifier
+        }
+        guard let frontPID, frontPID > 0 else { return nil }
+
+        return await Task.detached(priority: .userInitiated) { [self] in
+            let appElement = AXUIElementCreateApplication(frontPID)
+            AXUIElementSetMessagingTimeout(appElement, 0.12)
+            guard let menuBar = self.copyElement(appElement, attribute: AXConst.menuBar as CFString),
+                  let children = self.copyElementArray(menuBar, attribute: AXConst.children as CFString),
+                  !children.isEmpty else {
+                return nil
+            }
+
+            // Index 0 = Apple menu (``), Index 1 = active application title (e.g. "Systemeinstellungen").
+            var maxTitleX: CGFloat?
+            for child in children.prefix(2) {
+                let frame = self.copyFrame(child)
+                guard frame.width >= 4,
+                      frame.height >= 10,
+                      frame.minX >= displayCGFrame.minX - 6,
+                      frame.maxX <= displayCGFrame.minX + 420 else {
+                    continue
+                }
+                if let current = maxTitleX {
+                    maxTitleX = max(current, frame.maxX)
+                } else {
+                    maxTitleX = frame.maxX
+                }
+            }
+            return maxTitleX.map { $0 + 8 }
+        }.value
+    }
+
     /// Scans `MenuBarAgent` (scoped to `targetDisplayCGFrame` when provided) and running apps' `AXExtrasMenuBar`.
     func scan(
         targetDisplayCGFrame: CGRect? = nil,
@@ -324,6 +363,7 @@ final class MenuBarAXService: Sendable {
 
         var collected: [ScannedHandleItem] = []
         var seenFrameBuckets: [CGRect] = []
+        var seenSignatureCounts: [String: Int] = [:]
         var overflowInfo: OverflowIndicatorInfo?
         var overflowHandle: UncheckedAXElement?
         var visitedNodes = 0
@@ -338,6 +378,7 @@ final class MenuBarAXService: Sendable {
                 depth: 0,
                 visitedNodes: &visitedNodes,
                 seenFrameBuckets: &seenFrameBuckets,
+                seenSignatureCounts: &seenSignatureCounts,
                 collected: &collected,
                 overflowInfo: &overflowInfo,
                 overflowHandle: &overflowHandle
@@ -360,6 +401,7 @@ final class MenuBarAXService: Sendable {
         depth: Int,
         visitedNodes: inout Int,
         seenFrameBuckets: inout [CGRect],
+        seenSignatureCounts: inout [String: Int],
         collected: inout [ScannedHandleItem],
         overflowInfo: inout OverflowIndicatorInfo?,
         overflowHandle: inout UncheckedAXElement?
@@ -433,12 +475,16 @@ final class MenuBarAXService: Sendable {
                 ?? SystemItemSymbolMapper.localizedName(forIdentifier: identifier)
                 ?? (isSystem ? "System" : (title ?? description ?? "App"))
 
+            let sigKey = "\(ownerBundle ?? ownerName)|\(identifier ?? "")|\(title ?? description ?? "")"
+            let occurrence = seenSignatureCounts[sigKey, default: 0]
+            seenSignatureCounts[sigKey] = occurrence + 1
+
             let itemID = MenuBarItemID(
                 bundleIdentifier: ownerBundle,
                 ownerName: ownerName,
                 axIdentifier: identifier,
                 title: title ?? description,
-                occurrenceIndex: 0
+                occurrenceIndex: occurrence
             )
 
             let discovered = DiscoveredMenuBarItem(
@@ -492,6 +538,7 @@ final class MenuBarAXService: Sendable {
                 depth: depth + 1,
                 visitedNodes: &visitedNodes,
                 seenFrameBuckets: &seenFrameBuckets,
+                seenSignatureCounts: &seenSignatureCounts,
                 collected: &collected,
                 overflowInfo: &overflowInfo,
                 overflowHandle: &overflowHandle

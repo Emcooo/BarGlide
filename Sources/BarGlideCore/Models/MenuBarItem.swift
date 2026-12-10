@@ -29,7 +29,7 @@ public struct MenuBarItemID: Hashable, Codable, Sendable, CustomStringConvertibl
             itemKey = "slot:\(occurrenceIndex)"
         }
 
-        if occurrenceIndex > 0, axIdentifier == nil {
+        if occurrenceIndex > 0 {
             self.rawValue = "\(ownerKey)::\(itemKey)#\(occurrenceIndex)"
         } else {
             self.rawValue = "\(ownerKey)::\(itemKey)"

@@ -58,7 +58,8 @@ final class BarGlideCoordinator {
 
     private var cachedHandles: [MenuBarItemID: UncheckedAXElement] = [:]
     private var cachedIcons: [MenuBarItemID: CapturedIconPayload] = [:]
-    private var cachedBackdrop: MenuBarBackdropSample?
+    private var cachedBackdrop: MenuBarBackdropCapture?
+    private var lastLeadingReservedWidth: CGFloat = 170
     private var lastAnchorX: CGFloat?
     private var activeRefreshTask: Task<Void, Never>?
     private var overflowProbeTask: Task<Void, Never>?
@@ -244,6 +245,10 @@ final class BarGlideCoordinator {
             return
         }
 
+        if let appTitleEndX = await axService.measureFrontmostAppTitleEndCGX(forDisplayCGFrame: geometry.cgScreenFrame) {
+            lastLeadingReservedWidth = max(0, appTitleEndX - geometry.cgScreenFrame.minX)
+        }
+
         cachedHandles = scanResult.elementHandles
         let preferredPositions = positionPreferences.readPreferredPositions()
 
@@ -258,11 +263,17 @@ final class BarGlideCoordinator {
         )
         latestSnapshot = snapshot
 
+        let stripCGFrame = computeInlineStripCGFrame(
+            for: geometry,
+            leadingReservedWidth: lastLeadingReservedWidth
+        )
+
         let quickCached = await captureService.cachedIcons(for: snapshot.allItems)
         for (id, payload) in quickCached {
             cachedIcons[id] = payload
         }
-        if let backdrop = await captureService.cachedBackdropSample() {
+        if let backdrop = await captureService.cachedBackdropCapture(),
+           backdrop.matches(stripCGFrame: stripCGFrame) {
             cachedBackdrop = backdrop
         }
         if panelController.isPresented {
@@ -272,6 +283,7 @@ final class BarGlideCoordinator {
         if captureLiveIcons && permissions.hasScreenRecordingPermission {
             let request = IconCaptureRequest(
                 displayCGFrame: geometry.cgScreenFrame,
+                stripCGFrame: stripCGFrame,
                 backingScaleFactor: geometry.backingScaleFactor,
                 items: snapshot.allItems
             )
@@ -279,7 +291,7 @@ final class BarGlideCoordinator {
             for (id, payload) in captureOutput.icons {
                 cachedIcons[id] = payload
             }
-            if let backdrop = captureOutput.backdropSample {
+            if let backdrop = captureOutput.backdropCapture {
                 cachedBackdrop = backdrop
             }
             if panelController.isPresented, let currentSnapshot = latestSnapshot {
@@ -289,6 +301,19 @@ final class BarGlideCoordinator {
     }
 
     // MARK: - Presentation, Scroll & Native Overflow Handling
+
+    private func computeInlineStripCGFrame(
+        for geometry: ScreenMenuBarGeometry,
+        leadingReservedWidth: CGFloat
+    ) -> CGRect {
+        let layout = BarLayoutCalculator.calculate(
+            itemCount: 1,
+            geometry: geometry,
+            placement: .leftOfNotch,
+            leadingReservedWidth: leadingReservedWidth
+        )
+        return ScreenGeometryProvider.coordinateConverter().appKitToCG(rect: layout.appKitFrame)
+    }
 
     private func presentBar(
         on geometry: ScreenMenuBarGeometry?,
@@ -306,33 +331,42 @@ final class BarGlideCoordinator {
                 state: .missingAccessibility,
                 geometry: targetGeometry,
                 settings: settings,
-                backdropSample: cachedBackdrop,
+                backdropCapture: cachedBackdrop,
+                leadingReservedWidth: lastLeadingReservedWidth,
                 anchorAppKitX: anchorAppKitX,
                 resetScroll: true
             )
             return
         }
 
-        if let snapshot = latestSnapshot, snapshot.displayID == targetGeometry.displayID {
-            renderPanel(using: snapshot, anchorAppKitX: anchorAppKitX, resetScroll: true)
-            if let initialScrollSample {
-                panelController.handleExternalScroll(initialScrollSample)
+        let expectedStripFrame = computeInlineStripCGFrame(
+            for: targetGeometry,
+            leadingReservedWidth: lastLeadingReservedWidth
+        )
+        let hasMatchingBackdrop = cachedBackdrop?.matches(stripCGFrame: expectedStripFrame) == true
+        let canPresentImmediately = (latestSnapshot?.displayID == targetGeometry.displayID)
+            && (!permissions.hasScreenRecordingPermission || hasMatchingBackdrop || settings.barPlacement == .belowMenuBar)
+
+        if canPresentImmediately, let snapshot = latestSnapshot {
+            let barItems = snapshot.itemsForBar(filterMode: settings.filterMode)
+            if !barItems.isEmpty || initialScrollSample == nil {
+                renderPanel(using: snapshot, anchorAppKitX: anchorAppKitX, resetScroll: true)
+                if let initialScrollSample {
+                    panelController.handleExternalScroll(initialScrollSample)
+                }
             }
-        } else {
-            panelController.present(
-                state: .empty(totalVisibleCount: 0),
-                geometry: targetGeometry,
-                settings: settings,
-                backdropSample: cachedBackdrop,
-                anchorAppKitX: anchorAppKitX,
-                resetScroll: true
-            )
         }
 
         activeRefreshTask?.cancel()
         activeRefreshTask = Task { [weak self] in
             guard let self else { return }
             await self.refreshInventory(targetGeometry: targetGeometry, captureLiveIcons: true)
+            guard !Task.isCancelled, let snapshot = self.latestSnapshot else { return }
+            let barItems = snapshot.itemsForBar(filterMode: self.settings.filterMode)
+            guard !barItems.isEmpty || initialScrollSample == nil else { return }
+
+            let wasPresented = self.panelController.isPresented
+            self.renderPanel(using: snapshot, anchorAppKitX: anchorAppKitX, resetScroll: !wasPresented)
             if let initialScrollSample, self.panelController.isPresented {
                 self.panelController.handleExternalScroll(initialScrollSample)
             }
@@ -362,11 +396,20 @@ final class BarGlideCoordinator {
             state = .items(tiles)
         }
 
+        let expectedStripFrame = computeInlineStripCGFrame(
+            for: snapshot.geometry,
+            leadingReservedWidth: lastLeadingReservedWidth
+        )
+        let matchedBackdrop = (cachedBackdrop?.matches(stripCGFrame: expectedStripFrame) == true)
+            ? cachedBackdrop
+            : nil
+
         panelController.present(
             state: state,
             geometry: snapshot.geometry,
             settings: settings,
-            backdropSample: cachedBackdrop,
+            backdropCapture: matchedBackdrop,
+            leadingReservedWidth: lastLeadingReservedWidth,
             anchorAppKitX: anchorAppKitX,
             resetScroll: resetScroll
         )

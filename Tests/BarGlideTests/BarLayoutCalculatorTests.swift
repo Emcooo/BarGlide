@@ -104,4 +104,21 @@ final class BarLayoutCalculatorTests: XCTestCase {
         XCTAssertEqual(layout.maxScrollOffset, 0)
         XCTAssertEqual(layout.appKitFrame.width, BarLayoutMetrics.default.emptyStateWidth)
     }
+
+    func testLeftOfNotchReservesLeadingAppTitleWidthWithoutCoveringAppleMenu() throws {
+        let geometry = notchedGeometry()
+        let leftArea = try XCTUnwrap(geometry.appKitLeftOfNotchRect)
+        let layout = BarLayoutCalculator.calculate(
+            itemCount: 15,
+            geometry: geometry,
+            placement: .leftOfNotch,
+            leadingReservedWidth: 192
+        )
+
+        XCTAssertEqual(layout.effectivePlacement, .leftOfNotch)
+        XCTAssertTrue(layout.isInlineInMenuBar)
+        XCTAssertEqual(layout.appKitFrame.minX, leftArea.minX + 192, accuracy: 0.5)
+        XCTAssertEqual(layout.appKitFrame.maxX, leftArea.maxX, accuracy: 0.5)
+        XCTAssertEqual(layout.appKitFrame.height, leftArea.height, accuracy: 0.5)
+    }
 }

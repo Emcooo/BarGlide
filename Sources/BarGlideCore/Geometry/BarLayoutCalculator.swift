@@ -101,18 +101,22 @@ public enum BarLayoutCalculator {
         placement: BarPlacement,
         anchorAppKitX: CGFloat? = nil,
         maxWidthRatio: Double = 0.82,
+        leadingReservedWidth: CGFloat = 0,
+        contentWidthOverride: CGFloat? = nil,
         metrics: BarLayoutMetrics = .default
     ) -> BarPanelLayout {
-        let contentWidth = metrics.contentWidth(forItemCount: itemCount)
+        let contentWidth = contentWidthOverride ?? metrics.contentWidth(forItemCount: itemCount)
 
         if placement == .leftOfNotch {
-            // On a notched MacBook, occupy the exact `auxiliaryTopLeftArea` flush inside the menu bar
-            // so macOS's clipped overflow strip on the left of the notch is replaced seamlessly edge-to-edge.
+            // On a notched MacBook, sit flush inside `auxiliaryTopLeftArea` to the RIGHT of ` AppName`
+            // so the Apple logo and active app title stay 100% native and untouched.
             if let leftArea = geometry.appKitLeftOfNotchRect, leftArea.width >= 120 {
+                let maxReservable = max(0, leftArea.width - 140)
+                let reserved = min(max(0, leadingReservedWidth), maxReservable)
                 let frame = CGRect(
-                    x: leftArea.minX.rounded(),
+                    x: (leftArea.minX + reserved).rounded(),
                     y: leftArea.minY.rounded(),
-                    width: leftArea.width.rounded(),
+                    width: max(120, (leftArea.width - reserved).rounded()),
                     height: leftArea.height.rounded()
                 )
                 let maxScroll = max(0, contentWidth - frame.width)
@@ -125,15 +129,17 @@ public enum BarLayoutCalculator {
                 )
             }
 
-            // On external displays without a notch, still stay flush inline in the top menu bar row
-            // (occupying the left half up to the status area on the right) rather than dropping a bar below.
+            // On external displays without a notch, stay flush inline in the top menu bar row
+            // to the right of the app title and up to the right status area.
             let screen = geometry.appKitScreenFrame
             let inlineHeight = geometry.menuBarHeight
-            let inlineWidth = max(metrics.minimumBarWidth, (screen.width - geometry.appKitRightOfNotchRect.width).rounded())
+            let availableLeftWidth = max(metrics.minimumBarWidth, (screen.width - geometry.appKitRightOfNotchRect.width).rounded())
+            let maxReservable = max(0, availableLeftWidth - 140)
+            let reserved = min(max(0, leadingReservedWidth), maxReservable)
             let frame = CGRect(
-                x: screen.minX.rounded(),
+                x: (screen.minX + reserved).rounded(),
                 y: (screen.maxY - inlineHeight).rounded(),
-                width: min(screen.width, inlineWidth).rounded(),
+                width: max(metrics.minimumBarWidth, (availableLeftWidth - reserved).rounded()),
                 height: inlineHeight.rounded()
             )
             let maxScroll = max(0, contentWidth - frame.width)
