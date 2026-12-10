@@ -128,6 +128,30 @@ private struct GeneralSettingsTab: View {
                         .foregroundStyle(.orange)
                 }
             }
+
+            Section("Über BarGlide") {
+                HStack(spacing: 12) {
+                    if let icon = NSApp.applicationIconImage {
+                        Image(nsImage: icon)
+                            .resizable()
+                            .interpolation(.high)
+                            .frame(width: 36, height: 36)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("BarGlide \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0")")
+                            .font(.subheadline.weight(.semibold))
+                        Text("Entwickelt von Emir Muminović · Apache License 2.0")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if let url = URL(string: "https://github.com/Emcooo/BarGlide") {
+                        Link("GitHub", destination: url)
+                            .font(.caption.weight(.medium))
+                    }
+                }
+                .padding(.vertical, 2)
+            }
         }
         .formStyle(.grouped)
     }

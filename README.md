@@ -1,53 +1,129 @@
-# BarGlide
+<div align="center">
+  <img src="docs/assets/app-icon.png" alt="BarGlide App-Icon" width="116" height="116" />
 
-**BarGlide** ist ein natives macOS-Werkzeug (ab macOS 27) für MacBooks mit Notch (und externe Bildschirme), das ausgeblendete Menüleisten-Icons in einer **flüssig horizontal scrollbaren Leiste** zugänglich macht.
+  <h1>BarGlide</h1>
 
-> **Status:** Lokale macOS-27.3-Prüfung bestanden (siehe [Issue #1](https://github.com/Emcooo/BarGlide/issues/1) und [PR #2](https://github.com/Emcooo/BarGlide/pull/2)) — Build, Unit-Tests und Installation über `./Scripts/install-and-run.sh`.
+  <p>
+    <strong>Die nahtlos scrollbare Menüleiste für macOS 27 — direkt links neben der Notch.</strong><br />
+    Scrollt alle versteckten Menüleisten-Icons flüssig per Mausrad, Logitech-Daumenrad oder Trackpad, während die originale Apple-Menüleiste im Ruhezustand komplett sauber bleibt.
+  </p>
 
-## Ziel & Verhalten
+  <p>
+    <img src="https://img.shields.io/badge/macOS-27%2B-0ea5e9?style=for-the-badge&logo=apple&logoColor=white" alt="macOS 27+" />
+    <img src="https://img.shields.io/badge/Swift-6.0-f05138?style=for-the-badge&logo=swift&logoColor=white" alt="Swift 6.0" />
+    <img src="https://img.shields.io/badge/ProMotion-120%20Hz-6366f1?style=for-the-badge" alt="120 Hz ProMotion" />
+    <img src="https://img.shields.io/badge/Lizenz-Apache--2.0-10b981?style=for-the-badge" alt="Apache-2.0 Lizenz" />
+    <img src="https://img.shields.io/badge/Datenschutz-100%25%20Lokal-1e293b?style=for-the-badge" alt="100% Lokal" />
+  </p>
+</div>
 
-Seit macOS 27 verwaltet `com.apple.MenuBarAgent` Status-Icons zentral und versteckt überlaufende Icons hinter Apples nativem Überlauf-Pfeil (`«`). Auf MacBooks mit Notch reicht der verfügbare Platz links von der Notch beim Aufklappen jedoch oft nicht für alle versteckten Icons.
+<br />
 
-**BarGlide** schließt genau diese Lücke — ohne zusätzliches Icon in der Menüleiste und ohne zweite schwebende Leiste darunter:
-- **Rechts von der Notch** bleiben die wichtigsten Icons dauerhaft sichtbar.
-- **Inline links neben der Notch** (`auxiliaryTopLeftArea`):
-  - **Passiv im freien Platz:** Sobald rechts vom letzten Menüpunkt der aktiven App (`Ablage … Hilfe`) freier Platz vor der Notch ist, blendet BarGlide dort dauerhaft weitere ausgeblendete Icons nahtlos im originalen Apple-Menüleisten-Stil ein — ohne jemals App-Menüs zu verdecken.
-  - **Aufgeklappt auf voller linker Breite:** Beim Drehen am Mausrad, Wischen auf dem Trackpad, Ziehen mit der Maus oder Klick auf Apples nativen Überlauf-Pfeil (`«` / `menu-bar-overflow-indicator-expanded`) klappt die Leiste nahtlos bis rechts neben ` App-Name` auf, sodass alle versteckten Icons flüssig horizontal gescrollt werden können (ohne Scrollbar, mit sanftem Rand-Fade über dem echten Wallpaper).
-- **Mausrad (hoch/runter)** verschiebt die Icons flüssig **nach links und rechts** (120Hz-ProMotion-fähige `CADisplayLink`-Physik, 0 % Idle-Last im Ruhezustand).
-- **Trackpad (links/rechts wischen)** und **Klicken & Ziehen mit der Maus** verschieben die Icons 1:1 samt sanfter Trägheit und Rand-Rückprall.
-- **Kurzer Klick auf ein Icon** öffnet direkt das jeweilige App-Menü (`AXPress` / `AXShowMenu` über den Button- und Slot-Handle mit sicherem Fallback); **Rechtsklick** bietet Direktaktionen (Sekundärmenü, Anpinnen, App in den Vordergrund, Einstellungen).
-- **Einstellungen jederzeit erreichbar:** Da BarGlide standardmäßig kein eigenes Menüleisten-Icon anlegt, öffnen ein erneuter Start von BarGlide (z. B. über Spotlight) oder ein Rechtsklick auf die Scroll-Leiste das Einstellungsfenster.
+<p align="center">
+  <img src="docs/assets/hero-showcase.png" alt="BarGlide Vorschau: Eingeklappte Original-Apple-Menüleiste vs. aufgeklappte, flüssig scrollbare Leiste links neben der Notch" width="100%" />
+</p>
+
+---
+
+## Warum BarGlide?
+
+Seit **macOS 27** verwaltet `com.apple.MenuBarAgent` Status-Icons zentral und sammelt überlaufende Symbole hinter Apples Überlauf-Pfeil (`«`). Wer viele Werkzeuge in der Menüleiste nutzt, stößt auf MacBooks mit **Notch** schnell an die Grenzen: Selbst beim Aufklappen reicht der Platz links von der Notch nicht für alle Symbole — die äußersten Icons verschwinden komplett.
+
+**BarGlide** löst genau dieses Problem im originalen macOS-Look:
+
+- **Im Ruhezustand 100 % unsichtbar:** Kein eigenes BarGlide-Icon, keine überladenen Symbole neben *Hilfe*, keine störende zweite Leiste unter der Menüleiste.
+- **Beim Scrollen sofort bereit:** Sobald du oben in der Menüleiste scrollst oder auf `«` klickst, öffnet sich die Leiste bündig zwischen dem Apple-Logo (``) und der Notch — auf dem echten 1:1-Wallpaper deiner Menüleiste.
+- **Deine wichtigsten Icons bleiben immer rechts:** Alles, was du rechts von der Notch behalten willst, bleibt jederzeit sichtbar; alles andere gleitet links davon nahtlos vorbei.
+
+---
+
+## Bedienung & Highlights
+
+<p align="center">
+  <img src="docs/assets/interaction-modes.png" alt="Bedienung: Mausrad & Logitech-Daumenrad, 120 Hz Trackpad & Klick-Ziehen, Bleibt offen & öffnet vor Ort" width="100%" />
+</p>
+
+### Steuerung auf einen Blick
+
+| Geste / Eingabe | Aktion in BarGlide |
+| :--- | :--- |
+| **Mausrad (hoch / runter)** oben in der Menüleiste | Öffnet BarGlide und verschiebt die Icons flüssig nach links & rechts |
+| **Logitech-Daumenrad** (`Logi Options+`) oder **Shift + Mausrad** | Seitliches Scrollen funktioniert direkt — inklusive feiner Sub-Pixel-Schritte |
+| **Trackpad (2 Finger links / rechts)** | 1:1-Gleiten mit natürlicher macOS-Trägheit und sanftem Rand-Rückprall |
+| **Klicken & Ziehen** in der Leiste | Direktes Verschieben per Maus mit weichem Auslauf |
+| **Klick auf ein Icon** | Hält die gescrollte Position offen und öffnet das Menü/Popover direkt darunter |
+| **Rechtsklick** auf ein Icon | Sekundärmenü, Favoriten-Markierung, App aktivieren oder BarGlide-Einstellungen |
+| **Klick außerhalb** oder **`Esc`** | Schließt die scrollbare Leiste wieder sauber zurück in den Originalzustand |
+
+> **Tipp:** Weil BarGlide standardmäßig kein eigenes Symbol in deiner Menüleiste belegt, öffnest du die Einstellungen jederzeit per **Rechtsklick auf die Scroll-Leiste** oder durch erneutes Öffnen von **BarGlide** über Spotlight.
+
+---
+
+## Multi-Monitor-Intelligenz
+
+<p align="center">
+  <img src="docs/assets/multi-monitor-flow.png" alt="Multi-Monitor-Unterstützung zwischen externem Breitbild-Monitor und MacBook Pro mit Notch" width="100%" />
+</p>
+
+Auf schmaleren MacBook-Displays lässt `MenuBarAgent` besonders weit links liegende Drittanbieter-Icons oft komplett weg, während sie auf einem angeschlossenen Breitbild-Monitor noch alle sichtbar sind. BarGlide erkennt diese Icons automatisch, erfasst ihre echten 1:1-Menüleisten-Symbole und sorgt dafür, dass **Menüs und Popovers beim Anklicken direkt auf deinem MacBook-Bildschirm unter dem gewählten Icon erscheinen** — statt auf den anderen Monitor zu springen.
+
+---
+
+## Installation & Lokal bauen
+
+**Voraussetzungen:** macOS 27+, Xcode 27+, [`xcodegen`](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
+
+```bash
+git clone https://github.com/Emcooo/BarGlide.git
+cd BarGlide
+chmod +x Scripts/verify-local.sh Scripts/install-and-run.sh
+
+# Projekt erzeugen, bauen, testen, nach /Applications/BarGlide.app installieren & starten
+./Scripts/install-and-run.sh
+```
+
+> **Nur bauen & Unit-Tests ausführen (ohne Installation):** `./Scripts/verify-local.sh`
+
+### Benötigte macOS-Berechtigungen (100 % lokal)
+
+BarGlide arbeitet vollständig offline auf deinem Mac und sendet keinerlei Daten ins Netzwerk.
+
+1. **Bedienungshilfen (Erforderlich):** Liest die Status-Icons aus `com.apple.MenuBarAgent`, erkennt Scroll-Gesten im Menüleisten-Bereich (`CGEventTap`) und öffnet angeklickte App-Menüs.
+2. **Bildschirmaufnahme (Empfohlen):** Erfasst per `ScreenCaptureKit` die echten 1:1-Retina-Icons sowie den originalen Wallpaper-Hintergrund deiner Menüleiste. Ohne diese Freigabe nutzt BarGlide automatisch schlanke System- und App-Symbole.
+
+> **Hinweis zur Code-Signatur:** `Scripts/install-and-run.sh` signiert `/Applications/BarGlide.app` automatisch mit einer vorhandenen lokalen *Apple Development*-Identität, damit deine macOS-Berechtigungen über spätere Updates hinweg erhalten bleiben.
+
+---
 
 ## Architektur
 
-- **`BarGlideCore`** (`Sources/BarGlideCore/`): Testbare Kernlogik für Koordinatenkonvertierung (AppKit ↔ CoreGraphics über mehrere Displays), Notch-Geometrie (`auxiliaryTopLeftArea` / `auxiliaryTopRightArea`), Passiv- & Vollbreiten-Inline-Layout (`BarLayoutCalculator`), Retina-Crop-Rechtecke, `MenuBarItemClassifier` (inkl. Erkennung von macOS 27 `AssignCollapsedOverflowFramesPass`-Stapeln hinter `<` und `menu-bar-overflow-indicator-expanded`), `ScrollInputMapper`, `ScrollPhysicsEngine` (inkl. Drag-Trägheit), `TrailingItemPositionsParser` und System-Icon-Fallbacks.
-- **`BarGlide`** (`Sources/BarGlide/`): Native `LSUIElement`-App für macOS 27 mit:
-  - `MenuBarAXService`: Liest die direkten Slots aus `com.apple.MenuBarAgent` für das aktive Display (authoritative Quelle auf macOS 27, ohne in `AXApplication`-Unterbäume abzusteigen und ohne deaktivierte Apps aus `AXExtrasMenuBar` einzuschleusen), erkennt `menu-bar-overflow-indicator` sowie `menu-bar-overflow-indicator-expanded` und misst sowohl ` + App-Name` als auch die gesamte Menübreite der aktiven App.
-  - `MenuBarCaptureService` & `MenuBarTemplateIconResolver`: Erfasst den exakten 1:1-Wallpaper-Hintergrund (`windowLayer < 0`) sowie native transparente Menüleisten-Glyphen direkt aus Window Servers `"Menubar"`-Ebene (`layer 24`) per `ScreenCaptureKit`; für noch eingeklappte Überlauf-Icons werden authentische einfarbige Menüleisten-Template-Glyphen (aus App-Bundle-Status-Assets, SF Symbols und kompakten Status-Anzeigen) gerendert statt bunter Dock-Icons.
-  - `MenuBarScrollMonitor`: Schlanker `CGEventTap` für `.scrollWheel` und Pass-through-`.leftMouseUp` im Menüleisten-Bereich mit automatischer Wiederaktivierung nach Timeout.
-  - `GlideBarPanelController` & `GlideBarStripView`: Randloses Inline-Panel bündig in der Menüleiste links neben der Notch (Passiv-Modus ohne Fokus-Verlust + Vollbreiten-Modus beim Scrollen/Ziehen/`<`-Klick, Hover-Tooltips, Tastaturnavigation `←`/`→`/`⏎`/`Esc`).
-  - `SettingsView`: Einstellungen für freien Platz links der Notch, nativen Überlauf, Maus-Ziehen, Scroll-Verhalten, Icon-/Notch-Übersicht inkl. 1-Klick-Diagnose, Anmeldeobjekt (`SMAppService`) und Berechtigungs-Assistent.
-- **`BarGlideTests`** (`Tests/BarGlideTests/`): Umfassende Unit-Tests für alle Kernmodule und macOS-27-Edge-Cases.
-
-## Lokal bauen, testen & installieren (macOS 27.3)
-
-Voraussetzungen: macOS 27+, Xcode 27+, `xcodegen`.
-
-```bash
-chmod +x Scripts/verify-local.sh Scripts/install-and-run.sh
-./Scripts/verify-local.sh      # Projekt erzeugen, bauen & alle Unit-Tests ausführen
-./Scripts/install-and-run.sh   # zusätzlich nach /Applications/BarGlide.app installieren, stabil signieren & starten
+```mermaid
+flowchart LR
+    A["com.apple.MenuBarAgent\n& AXExtrasMenuBar"] --> B["MenuBarAXService\n& SlotMetadataMatcher"]
+    C["ScreenCaptureKit\n1:1 Icons & Wallpaper"] --> D["MenuBarCaptureService"]
+    E["Mausrad · Logi-Daumenrad\nTrackpad (CGEventTap)"] --> F["ScrollInputMapper\n& ScrollPhysicsEngine"]
+    B --> G["BarGlideCoordinator"]
+    D --> G
+    F --> G
+    G --> H["GlideBarPanelController\n& GlideBarStripView (120 Hz)"]
+    H --> I["MenuBarActionExecutor\nAXPress · Popover-Anker · NSMenu-Spiegelung"]
 ```
 
-> **Hinweis zur Signatur & Berechtigungen (TCC):** `project.yml` nutzt für generische CLI-Builds Ad-hoc-Signierung (`CODE_SIGN_IDENTITY: "-"`). `Scripts/install-and-run.sh` signiert `/Applications/BarGlide.app` automatisch mit einer vorhandenen lokalen *Apple Development*-Identität aus dem Schlüsselbund, sodass die macOS-Freigaben (*Bedienungshilfen* und *Bildschirmaufnahme*) über spätere Updates hinweg stabil erhalten bleiben.
+- **`Sources/BarGlideCore/`** — Vollständig isoliert getestete Kernlogik (Koordinatenkonvertierung über mehrere Displays, Notch-Geometrie, Layout-Berechnung, Icon-Klassifizierung, Scroll-Mapping & 120-Hz-Federphysik).
+- **`Sources/BarGlide/`** — Native macOS-27-`LSUIElement`-App mit `MenuBarAXService`, `MenuBarCaptureService`, `MenuBarScrollMonitor`, `MenuBarActionExecutor`, `GlideBarPanelController`, `GlideBarStripView` und SwiftUI-`SettingsView`.
+- **`Tests/BarGlideTests/`** — Umfassende lokale Unit-Test-Suite für sämtliche Kernmodule.
 
-## Berechtigungen
+---
 
-- **Bedienungshilfen (`Accessibility`, erforderlich):** Liest Status-Items aus `MenuBarAgent` / `AXExtrasMenuBar`, erkennt Scroll-Gesten im Menüleisten-Bereich (`CGEventTap`) und öffnet angeklickte Menüs (`AXPress`).
-- **Bildschirmaufnahme (`ScreenCaptureKit`, empfohlen):** Zeigt Live-Retina-Ausschnitte der Menüleisten-Icons an. Ohne diese Berechtigung arbeitet BarGlide direkt im Fallback-Modus mit App-Icons und SF Symbols.
+## Lizenz & Urheberhinweis (Attribution)
 
-## Regeln für dieses Repository
+**BarGlide** steht unter der **[Apache License, Version 2.0](LICENSE)** (inklusive **[NOTICE](NOTICE)**).
 
-Siehe [CLAUDE.md](CLAUDE.md) (und [AGENTS.md](AGENTS.md)):
-- Alle Builds und Tests lokal ausführen; keine GitHub-Actions-CI-Workflows anlegen.
-- Privates Repository unter `Emcooo` — strikt getrennt von Arbeits- und Kundenprojekten.
+- **Du darfst** BarGlide frei nutzen, verändern, erweitern und weiterverbreiten (privat wie gewerblich).
+- **Pflicht zur Namensnennung:** Bei jeder Weitergabe oder abgeleiteten Version — im Quellcode ebenso wie in kompilierten Apps oder Dokumentationen — **müssen die Lizenz ([LICENSE](LICENSE)) sowie der Urheberhinweis aus [NOTICE](NOTICE) erhalten bleiben** (*„BarGlide — Originally created and developed by Emir Muminović — https://github.com/Emcooo/BarGlide“*), und geänderte Dateien müssen entsprechend kenntlich gemacht werden.
+
+---
+
+<div align="center">
+  <sub>Entwickelt von <strong>Emir Muminović</strong> · Lizenziert unter der <a href="LICENSE">Apache License 2.0</a></sub>
+</div>
