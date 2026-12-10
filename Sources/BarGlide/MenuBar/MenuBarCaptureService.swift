@@ -205,7 +205,6 @@ actor MenuBarCaptureService {
         config.shouldBeOpaque = false
         config.ignoreShadowsSingleWindow = true
         config.captureResolution = .best
-        config.backgroundColor = CGColor(red: 0, green: 0, blue: 0, alpha: 0)
 
         let cgImage = try await SCScreenshotManager.captureImage(
             contentFilter: filter,

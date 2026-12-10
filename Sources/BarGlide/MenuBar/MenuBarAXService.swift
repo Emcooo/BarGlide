@@ -515,7 +515,7 @@ final class MenuBarAXService: Sendable {
         guard status == .success, let ref = value, CFGetTypeID(ref) == AXUIElementGetTypeID() else {
             return nil
         }
-        return unsafeBitCast(ref, to: AXUIElement.self)
+        return unsafeDowncast(ref, to: AXUIElement.self)
     }
 
     private func copyElementArray(_ element: AXUIElement, attribute: CFString) -> [AXUIElement]? {
@@ -549,8 +549,8 @@ final class MenuBarAXService: Sendable {
            let sizeVal = sizeRef,
            CFGetTypeID(posVal) == AXValueGetTypeID(),
            CFGetTypeID(sizeVal) == AXValueGetTypeID() {
-            let axPos = unsafeBitCast(posVal, to: AXValue.self)
-            let axSize = unsafeBitCast(sizeVal, to: AXValue.self)
+            let axPos = unsafeDowncast(posVal, to: AXValue.self)
+            let axSize = unsafeDowncast(sizeVal, to: AXValue.self)
             var origin = CGPoint.zero
             var size = CGSize.zero
             if AXValueGetValue(axPos, .cgPoint, &origin),
@@ -564,7 +564,7 @@ final class MenuBarAXService: Sendable {
         if AXUIElementCopyAttributeValue(element, AXConst.frame as CFString, &frameRef) == .success,
            let frameVal = frameRef,
            CFGetTypeID(frameVal) == AXValueGetTypeID() {
-            let axRect = unsafeBitCast(frameVal, to: AXValue.self)
+            let axRect = unsafeDowncast(frameVal, to: AXValue.self)
             var rect = CGRect.zero
             if AXValueGetValue(axRect, .cgRect, &rect) {
                 return rect
