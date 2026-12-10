@@ -97,6 +97,31 @@ public enum ScrollInputMapper {
                 }
             }
 
+            let isTrackpadGesture = sample.phase != .none || sample.momentumPhase != .none
+
+            // Smooth mouse-wheel utilities (e.g., Logi Options+ / Mos) emit `isContinuous == true`
+            // with `phase == .none` and `momentumPhase == .none`, and never emit `.ended`.
+            // Route them through `.smoothStep` so scroll physics glides briskly and never locks `isTrackingGesture`.
+            if !isTrackpadGesture {
+                let isVertical = abs(sample.deltaY) > abs(sample.deltaX)
+                let primaryDelta: CGFloat
+                if !isVertical || !settings.mapVerticalWheelToHorizontal {
+                    primaryDelta = -sample.deltaX
+                } else {
+                    let directionSign: CGFloat = settings.invertMouseWheelDirection ? -1 : 1
+                    primaryDelta = -sample.deltaY * directionSign
+                }
+
+                guard abs(primaryDelta) >= 0.2 else {
+                    return .none
+                }
+
+                let boosted = primaryDelta * sensitivity * 2.2
+                let minStep: CGFloat = 18.0 * sensitivity
+                let step = abs(boosted) < minStep ? (boosted >= 0 ? minStep : -minStep) : boosted
+                return .smoothStep(delta: step)
+            }
+
             let isMomentum = sample.momentumPhase == .changed || sample.momentumPhase == .began
             let primaryDelta: CGFloat
             if abs(sample.deltaX) >= abs(sample.deltaY) || !settings.mapVerticalWheelToHorizontal {

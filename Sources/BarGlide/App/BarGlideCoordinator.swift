@@ -60,6 +60,9 @@ final class BarGlideCoordinator {
     private var cachedSlotFallbackHandles: [MenuBarItemID: UncheckedAXElement] = [:]
     private var cachedOverflowElement: UncheckedAXElement?
     private var cachedIcons: [MenuBarItemID: CapturedIconPayload] = [:]
+    private var cachedIconsByCrossDisplayKey: [String: CapturedIconPayload] = [:]
+    private var cachedIconsByUniquePID: [Int32: CapturedIconPayload] = [:]
+    private var cachedIconsByPIDOrder: [Int32: [CapturedIconPayload]] = [:]
     private var cachedBackdrop: MenuBarBackdropCapture?
     private var compactLeadingReservedWidth: CGFloat = 140
     private var fullMenusLeadingReservedWidth: CGFloat = 460
@@ -89,6 +92,11 @@ final class BarGlideCoordinator {
         permissions.refreshStatus()
         permissions.setOnAccessibilityGranted { [weak self] in
             self?.handleAccessibilityGranted()
+        }
+        permissions.setOnScreenRecordingGranted { [weak self] in
+            Task { @MainActor [weak self] in
+                await self?.refreshInventory(captureLiveIcons: true)
+            }
         }
 
         wirePanelCallbacks()
@@ -135,8 +143,7 @@ final class BarGlideCoordinator {
             return
         }
 
-        let geometry = ScreenGeometryProvider.activeMouseScreenGeometry()
-            ?? displayGeometries.first
+        let geometry = preferredManagedDisplayGeometry()
         let anchorX = statusBarController?.anchorAppKitCenterX()
             ?? NSEvent.mouseLocation.x
 
@@ -200,6 +207,7 @@ final class BarGlideCoordinator {
         let slotFallback = cachedSlotFallbackHandles[item.id]
         let overflow = latestSnapshot?.overflowIndicator
         let overflowElement = cachedOverflowElement
+        let targetDisplay = latestSnapshot?.geometry.cgScreenFrame
         Task { [weak self] in
             guard let self else { return }
             _ = await self.actionExecutor.triggerPrimaryAction(
@@ -207,7 +215,8 @@ final class BarGlideCoordinator {
                 cachedHandle: handle,
                 slotFallbackHandle: slotFallback,
                 overflowIndicator: overflow,
-                overflowElement: overflowElement
+                overflowElement: overflowElement,
+                targetDisplayCGFrame: targetDisplay
             )
         }
     }
@@ -231,6 +240,17 @@ final class BarGlideCoordinator {
 
     // MARK: - Discovery & Capture Pipeline
 
+    /// Selects the primary display managed by BarGlide: always prefers a notched MacBook display
+    /// (so working on a wide external monitor never dismisses or overwrites the notched display's strip),
+    /// falling back to the active mouse display only when no notched display is connected.
+    private func preferredManagedDisplayGeometry() -> ScreenMenuBarGeometry? {
+        displayGeometries = ScreenGeometryProvider.allGeometries()
+        if let notched = displayGeometries.first(where: { $0.hasNotch }) {
+            return notched
+        }
+        return ScreenGeometryProvider.activeMouseScreenGeometry() ?? displayGeometries.first
+    }
+
     func refreshInventory(
         targetGeometry: ScreenMenuBarGeometry? = nil,
         captureLiveIcons: Bool = true
@@ -243,10 +263,7 @@ final class BarGlideCoordinator {
         isRefreshing = true
         defer { isRefreshing = false }
 
-        let geometry = targetGeometry
-            ?? ScreenGeometryProvider.activeMouseScreenGeometry()
-            ?? ScreenGeometryProvider.allGeometries().first
-
+        let geometry = targetGeometry ?? preferredManagedDisplayGeometry()
         guard let geometry else { return }
 
         let scanResult = await axService.scan(targetDisplayCGFrame: geometry.cgScreenFrame)
@@ -291,7 +308,10 @@ final class BarGlideCoordinator {
         for (id, payload) in quickCached {
             cachedIcons[id] = payload
         }
-        if let backdrop = await captureService.cachedBackdropCapture() {
+        applyCrossDisplayCachedIcons(to: snapshot.allItems)
+
+        if let backdrop = await captureService.cachedBackdropCapture(),
+           backdrop.fullMenuBarCGFrame?.intersects(geometry.cgScreenFrame) == true {
             cachedBackdrop = backdrop
         }
         renderCurrentMode(using: snapshot, anchorAppKitX: lastAnchorX, resetScroll: false)
@@ -302,18 +322,144 @@ final class BarGlideCoordinator {
                 menuBarCGFrame: geometry.cgMenuBarRect,
                 stripCGFrame: expandedStripCGFrame,
                 backingScaleFactor: geometry.backingScaleFactor,
-                items: snapshot.allItems
+                items: snapshot.allItems,
+                updateBackdropCache: true
             )
             let captureOutput = await captureService.captureIconsAndBackdrop(for: request)
             for (id, payload) in captureOutput.icons {
                 cachedIcons[id] = payload
             }
+            recordCrossDisplayIcons(from: snapshot.allItems, payloads: captureOutput.icons)
             if let backdrop = captureOutput.backdropCapture {
                 cachedBackdrop = backdrop
             }
+
+            // Cross-display live 1:1 icon harvesting: if a wider external display is connected where
+            // all status items are visibly drawn uncollapsed, harvest their real Retina glyphs for
+            // any collapsed overflow items on the notched MacBook display!
+            if snapshot.scrollableItems.contains(where: { cachedIcons[$0.id] == nil }) {
+                await harvestLiveIconsFromOtherDisplays(excludingDisplayID: geometry.displayID)
+                applyCrossDisplayCachedIcons(to: snapshot.allItems)
+            }
+
             if let currentSnapshot = latestSnapshot {
                 renderCurrentMode(using: currentSnapshot, anchorAppKitX: lastAnchorX, resetScroll: false)
             }
+        }
+    }
+
+    private func crossDisplayExactKey(for item: DiscoveredMenuBarItem) -> String? {
+        guard item.ownerPID > 0 else { return nil }
+        if let axID = item.axIdentifier, !axID.isEmpty {
+            return "\(item.ownerPID)|\(item.bundleIdentifier ?? "")|id:\(axID)"
+        }
+        return nil
+    }
+
+    private func sortedItemsByPIDSlotOrder(_ items: [ClassifiedMenuBarItem]) -> [Int32: [ClassifiedMenuBarItem]] {
+        var grouped: [Int32: [ClassifiedMenuBarItem]] = [:]
+        for item in items where item.item.ownerPID > 0 {
+            grouped[item.item.ownerPID, default: []].append(item)
+        }
+        for pid in grouped.keys {
+            grouped[pid]?.sort { lhs, rhs in
+                let ls = lhs.item.agentSlotIndex ?? Int.max
+                let rs = rhs.item.agentSlotIndex ?? Int.max
+                if ls != rs { return ls < rs }
+                return lhs.item.cgFrame.minX < rhs.item.cgFrame.minX
+            }
+        }
+        return grouped
+    }
+
+    private func recordCrossDisplayIcons(
+        from items: [ClassifiedMenuBarItem],
+        payloads: [MenuBarItemID: CapturedIconPayload]
+    ) {
+        let grouped = sortedItemsByPIDSlotOrder(items)
+
+        for (pid, pidItems) in grouped {
+            var orderedPayloads: [CapturedIconPayload] = []
+            orderedPayloads.reserveCapacity(pidItems.count)
+
+            for classified in pidItems {
+                guard let payload = payloads[classified.id] else { continue }
+                if let key = crossDisplayExactKey(for: classified.item) {
+                    cachedIconsByCrossDisplayKey[key] = payload
+                }
+                if pidItems.count == 1 {
+                    cachedIconsByUniquePID[pid] = payload
+                }
+                orderedPayloads.append(payload)
+            }
+
+            if orderedPayloads.count == pidItems.count && !orderedPayloads.isEmpty {
+                cachedIconsByPIDOrder[pid] = orderedPayloads
+            }
+        }
+    }
+
+    private func applyCrossDisplayCachedIcons(to items: [ClassifiedMenuBarItem]) {
+        let grouped = sortedItemsByPIDSlotOrder(items)
+
+        for (pid, pidItems) in grouped {
+            let orderedHarvested = cachedIconsByPIDOrder[pid]
+            for (pidOccurrence, classified) in pidItems.enumerated() {
+                if cachedIcons[classified.id] != nil { continue }
+
+                if let key = crossDisplayExactKey(for: classified.item),
+                   let harvested = cachedIconsByCrossDisplayKey[key] {
+                    cachedIcons[classified.id] = harvested
+                    continue
+                }
+                if pidItems.count == 1, let harvested = cachedIconsByUniquePID[pid] {
+                    cachedIcons[classified.id] = harvested
+                    continue
+                }
+                if let orderedHarvested, orderedHarvested.indices.contains(pidOccurrence) {
+                    cachedIcons[classified.id] = orderedHarvested[pidOccurrence]
+                }
+            }
+        }
+    }
+
+    private func harvestLiveIconsFromOtherDisplays(excludingDisplayID: UInt32) async {
+        let otherDisplays = displayGeometries.filter { $0.displayID != excludingDisplayID }
+        guard !otherDisplays.isEmpty else { return }
+
+        let preferredPositions = positionPreferences.readPreferredPositions()
+        for otherGeometry in otherDisplays {
+            let otherScan = await axService.scan(targetDisplayCGFrame: otherGeometry.cgScreenFrame)
+            guard !otherScan.rawItems.isEmpty else { continue }
+
+            let otherSnapshot = MenuBarItemClassifier.classify(
+                rawItems: otherScan.rawItems,
+                geometry: otherGeometry,
+                overflowIndicator: otherScan.overflowIndicator,
+                pinnedIDs: [],
+                preferredPositions: preferredPositions,
+                excludedBundleIdentifier: Bundle.main.bundleIdentifier,
+                excludedPID: ProcessInfo.processInfo.processIdentifier
+            )
+
+            let capturable = otherSnapshot.allItems.filter { $0.isCapturableOnBar }
+            guard !capturable.isEmpty else { continue }
+
+            // Always capture at the source display's native backingScaleFactor: macOS 27 ScreenCaptureKit
+            // returns an empty transparent buffer if a 1x external display's Menubar layer is requested at 2x.
+            let request = IconCaptureRequest(
+                displayCGFrame: otherGeometry.cgScreenFrame,
+                menuBarCGFrame: otherGeometry.cgMenuBarRect,
+                stripCGFrame: nil,
+                backingScaleFactor: otherGeometry.backingScaleFactor,
+                items: capturable,
+                updateBackdropCache: false
+            )
+            let output = await captureService.captureIconsAndBackdrop(for: request)
+            for (id, payload) in output.icons where cachedIcons[id] == nil {
+                cachedIcons[id] = payload
+            }
+            recordCrossDisplayIcons(from: otherSnapshot.allItems, payloads: output.icons)
         }
     }
 
@@ -533,18 +679,42 @@ final class BarGlideCoordinator {
     }
 
     private func handleMenuBarScrollTrigger(_ event: MenuBarScrollTriggerEvent) {
-        if isExpandedInlineMode && panelController.isPresented {
+        // 1. Direct scrolling over BarGlide's currently visible strip (Passive or Expanded):
+        //    promote to full-width Expanded Mode immediately if passive, and apply the scroll sample at 120Hz!
+        if panelController.isPresented,
+           let openFrame = panelController.currentCGFrame,
+           openFrame.insetBy(dx: -6, dy: -6).contains(event.cgLocation) {
+            if !isExpandedInlineMode,
+               ScrollInputMapper.shouldRevealBar(for: event.sample, settings: settings),
+               let snapshot = latestSnapshot {
+                isExpandedInlineMode = true
+                renderCurrentMode(using: snapshot, anchorAppKitX: nil, resetScroll: false)
+            }
             panelController.handleExternalScroll(event.sample)
             return
         }
 
-        let geometry = ScreenGeometryProvider.geometry(forDisplayID: event.displayID)
+        if isExpandedInlineMode && panelController.isPresented && latestSnapshot?.displayID == event.displayID {
+            panelController.handleExternalScroll(event.sample)
+            return
+        }
+
+        let triggerGeometry = ScreenGeometryProvider.geometry(forDisplayID: event.displayID)
             ?? ScreenGeometryProvider.geometry(containingCGPoint: event.cgLocation)
+
+        // When a notched MacBook display is active alongside a wide external monitor without a notch,
+        // ignore accidental scrolls on the external monitor's menu bar so the notched display's bar stays undisturbed.
+        if let triggerGeometry,
+           !triggerGeometry.hasNotch,
+           displayGeometries.contains(where: { $0.hasNotch }) {
+            return
+        }
+
         let converter = ScreenGeometryProvider.coordinateConverter()
         let anchorAppKitX = converter.cgToAppKit(point: event.cgLocation).x
 
         presentExpandedBar(
-            on: geometry,
+            on: triggerGeometry,
             anchorAppKitX: anchorAppKitX,
             initialScrollSample: event.sample,
             allowEmptyBanner: false
@@ -561,6 +731,11 @@ final class BarGlideCoordinator {
         let geometry = ScreenGeometryProvider.geometry(forDisplayID: event.displayID)
             ?? ScreenGeometryProvider.geometry(containingCGPoint: event.cgLocation)
         guard let geometry else { return }
+
+        // Ignore menu bar clicks on a non-notched external display while managing a notched display.
+        if !geometry.hasNotch, displayGeometries.contains(where: { $0.hasNotch }) {
+            return
+        }
 
         let previousOverflowFrame = latestSnapshot?.overflowIndicator?.cgFrame
         let clickHitKnownOverflow = previousOverflowFrame.map { $0.insetBy(dx: -14, dy: -8).contains(event.cgLocation) } ?? false
@@ -716,6 +891,7 @@ final class BarGlideCoordinator {
         let slotFallback = cachedSlotFallbackHandles[item.id]
         let overflow = latestSnapshot?.overflowIndicator
         let overflowElement = cachedOverflowElement
+        let targetDisplay = latestSnapshot?.geometry.cgScreenFrame
 
         if settings.autoCloseAfterClick {
             isExpandedInlineMode = false
@@ -730,7 +906,8 @@ final class BarGlideCoordinator {
                     for: item,
                     cachedHandle: handle,
                     slotFallbackHandle: slotFallback,
-                    overflowElement: overflowElement
+                    overflowElement: overflowElement,
+                    targetDisplayCGFrame: targetDisplay
                 )
             } else {
                 _ = await self.actionExecutor.triggerPrimaryAction(
@@ -738,7 +915,8 @@ final class BarGlideCoordinator {
                     cachedHandle: handle,
                     slotFallbackHandle: slotFallback,
                     overflowIndicator: overflow,
-                    overflowElement: overflowElement
+                    overflowElement: overflowElement,
+                    targetDisplayCGFrame: targetDisplay
                 )
             }
             if !self.isExpandedInlineMode, self.settings.alwaysShowInFreeLeftSpace, let snapshot = self.latestSnapshot {
@@ -921,11 +1099,10 @@ final class BarGlideCoordinator {
         screenChangeDebounceTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(600))
             guard !Task.isCancelled, let self else { return }
-            self.displayGeometries = ScreenGeometryProvider.allGeometries()
+            let managed = self.preferredManagedDisplayGeometry()
             self.syncScrollMonitor()
             if self.permissions.hasAccessibilityPermission {
-                let activeGeo = ScreenGeometryProvider.activeMouseScreenGeometry() ?? self.displayGeometries.first
-                await self.refreshInventory(targetGeometry: activeGeo, captureLiveIcons: true)
+                await self.refreshInventory(targetGeometry: managed, captureLiveIcons: true)
             }
         }
     }
@@ -935,9 +1112,7 @@ final class BarGlideCoordinator {
         appActivationDebounceTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(85))
             guard !Task.isCancelled, let self, self.permissions.hasAccessibilityPermission else { return }
-            guard let geometry = self.latestSnapshot?.geometry
-                ?? ScreenGeometryProvider.activeMouseScreenGeometry()
-                ?? self.displayGeometries.first else {
+            guard let geometry = self.preferredManagedDisplayGeometry() else {
                 return
             }
 
@@ -949,7 +1124,7 @@ final class BarGlideCoordinator {
                 self.fullMenusLeadingReservedWidth = max(0, menuBounds.fullMenusEndCGX - geometry.cgScreenFrame.minX)
             }
 
-            if let snapshot = self.latestSnapshot {
+            if let snapshot = self.latestSnapshot, snapshot.displayID == geometry.displayID {
                 self.renderCurrentMode(using: snapshot, anchorAppKitX: self.lastAnchorX, resetScroll: false)
             } else {
                 await self.refreshInventory(targetGeometry: geometry, captureLiveIcons: true)

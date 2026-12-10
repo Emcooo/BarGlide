@@ -71,6 +71,23 @@ struct IconCaptureRequest: Sendable {
     let stripCGFrame: CGRect?
     let backingScaleFactor: CGFloat
     let items: [ClassifiedMenuBarItem]
+    let updateBackdropCache: Bool
+
+    init(
+        displayCGFrame: CGRect,
+        menuBarCGFrame: CGRect,
+        stripCGFrame: CGRect?,
+        backingScaleFactor: CGFloat,
+        items: [ClassifiedMenuBarItem],
+        updateBackdropCache: Bool = true
+    ) {
+        self.displayCGFrame = displayCGFrame
+        self.menuBarCGFrame = menuBarCGFrame
+        self.stripCGFrame = stripCGFrame
+        self.backingScaleFactor = backingScaleFactor
+        self.items = items
+        self.updateBackdropCache = updateBackdropCache
+    }
 }
 
 /// Captures BOTH:
@@ -118,7 +135,7 @@ actor MenuBarCaptureService {
         let fresh = await task.value
         inFlightTask = nil
 
-        return mergeWithCache(fresh, requestedItems: request.items)
+        return mergeWithCache(fresh, requestedItems: request.items, updateBackdropCache: request.updateBackdropCache)
     }
 
     func cachedIcons(for items: [ClassifiedMenuBarItem]) -> [MenuBarItemID: CapturedIconPayload] {
@@ -142,12 +159,13 @@ actor MenuBarCaptureService {
 
     private func mergeWithCache(
         _ fresh: MenuBarCaptureOutput,
-        requestedItems: [ClassifiedMenuBarItem]
+        requestedItems: [ClassifiedMenuBarItem],
+        updateBackdropCache: Bool = true
     ) -> MenuBarCaptureOutput {
         for (id, payload) in fresh.icons {
             iconCache[id] = payload
         }
-        if let backdrop = fresh.backdropCapture {
+        if updateBackdropCache, let backdrop = fresh.backdropCapture {
             lastBackdropCapture = backdrop
         }
         return MenuBarCaptureOutput(

@@ -11,6 +11,7 @@ enum AXConst {
     static let windows = "AXWindows"
     static let menuBar = "AXMenuBar"
     static let extrasMenuBar = "AXExtrasMenuBar"
+    static let parent = "AXParent"
     static let children = "AXChildren"
     static let role = "AXRole"
     static let identifier = "AXIdentifier"
@@ -25,6 +26,7 @@ enum AXConst {
     static let hostingViewRole = "AXHostingView"
     static let applicationRole = "AXApplication"
     static let buttonRole = "AXButton"
+    static let menuBarRole = "AXMenuBar"
     static let menuBarItemRole = "AXMenuBarItem"
     static let unknownRole = "AXUnknown"
     static let staticTextRole = "AXStaticText"
@@ -122,7 +124,8 @@ final class MenuBarAXService: Sendable {
     }
 
     /// Measures BOTH the right edge of ` + AppName` (`compactTitleEndCGX`) AND the right edge of all
-    /// visible menus (`Ablage ... Hilfe`, `fullMenusEndCGX`) for the frontmost app on the target display.
+    /// visible menus (`Ablage ... Hilfe`, `fullMenusEndCGX`) on the SPECIFIC `displayCGFrame`
+    /// (works reliably across macOS Separate Spaces even when another display has focus).
     func measureFrontmostAppMenuBounds(
         forDisplayCGFrame displayCGFrame: CGRect,
         notchMinCGX: CGFloat? = nil
@@ -132,46 +135,97 @@ final class MenuBarAXService: Sendable {
         let frontPID = await MainActor.run {
             NSWorkspace.shared.frontmostApplication?.processIdentifier
         }
-        guard let frontPID, frontPID > 0 else { return nil }
-
         let rightLimitCGX = (notchMinCGX ?? (displayCGFrame.minX + displayCGFrame.width * 0.55)) + 6
 
         return await Task.detached(priority: .userInitiated) { [self] in
+            // 1. Primary path: probe THIS specific display's menu bar directly at its top-left corner
+            //    (`` / active app title on that display's Space), which works even when another monitor is focused.
+            let sys = AXUIElementCreateSystemWide()
+            AXUIElementSetMessagingTimeout(sys, 0.12)
+            let probeY = Float(displayCGFrame.minY + min(14, max(6, displayCGFrame.height * 0.5)))
+
+            for offsetX: CGFloat in [20, 56, 95] {
+                var hit: AXUIElement?
+                let err = AXUIElementCopyElementAtPosition(sys, Float(displayCGFrame.minX + offsetX), probeY, &hit)
+                guard err == .success, let hit else { continue }
+
+                if let menuBar = self.resolveEnclosingMenuBar(from: hit),
+                   let bounds = self.extractMenuBounds(
+                       from: menuBar,
+                       displayCGFrame: displayCGFrame,
+                       rightLimitCGX: rightLimitCGX
+                   ) {
+                    return bounds
+                }
+            }
+
+            // 2. Fallback: query the frontmost application's `AXMenuBar` directly.
+            guard let frontPID, frontPID > 0 else { return nil }
             let appElement = AXUIElementCreateApplication(frontPID)
             AXUIElementSetMessagingTimeout(appElement, 0.12)
-            guard let menuBar = self.copyElement(appElement, attribute: AXConst.menuBar as CFString),
-                  let children = self.copyElementArray(menuBar, attribute: AXConst.children as CFString),
-                  !children.isEmpty else {
+            guard let menuBar = self.copyElement(appElement, attribute: AXConst.menuBar as CFString) else {
                 return nil
             }
-
-            var compactMaxX: CGFloat?
-            var fullMaxX: CGFloat?
-
-            for (idx, child) in children.prefix(24).enumerated() {
-                let frame = self.copyFrame(child)
-                guard frame.width >= 4,
-                      frame.height >= 10,
-                      frame.minX >= displayCGFrame.minX - 6,
-                      frame.maxX <= rightLimitCGX else {
-                    continue
-                }
-
-                if idx < 2 && frame.maxX <= displayCGFrame.minX + 420 {
-                    compactMaxX = compactMaxX.map { max($0, frame.maxX) } ?? frame.maxX
-                }
-                fullMaxX = fullMaxX.map { max($0, frame.maxX) } ?? frame.maxX
-            }
-
-            guard let resolvedCompact = compactMaxX ?? fullMaxX else {
-                return nil
-            }
-            let resolvedFull = max(resolvedCompact, fullMaxX ?? resolvedCompact)
-            return FrontmostMenuBarBounds(
-                compactTitleEndCGX: resolvedCompact + 10,
-                fullMenusEndCGX: resolvedFull + 12
+            return self.extractMenuBounds(
+                from: menuBar,
+                displayCGFrame: displayCGFrame,
+                rightLimitCGX: rightLimitCGX
             )
         }.value
+    }
+
+    private func resolveEnclosingMenuBar(from element: AXUIElement) -> AXUIElement? {
+        var current: AXUIElement? = element
+        for _ in 0..<3 {
+            guard let node = current else { return nil }
+            let role = copyString(node, attribute: AXConst.role as CFString) ?? ""
+            if role == AXConst.menuBarRole {
+                return node
+            }
+            current = copyElement(node, attribute: AXConst.parent as CFString)
+        }
+        return nil
+    }
+
+    private func extractMenuBounds(
+        from menuBar: AXUIElement,
+        displayCGFrame: CGRect,
+        rightLimitCGX: CGFloat
+    ) -> FrontmostMenuBarBounds? {
+        guard let children = copyElementArray(menuBar, attribute: AXConst.children as CFString),
+              !children.isEmpty else {
+            return nil
+        }
+
+        var compactMaxX: CGFloat?
+        var fullMaxX: CGFloat?
+
+        for (idx, child) in children.prefix(24).enumerated() {
+            let frame = copyFrame(child)
+            guard frame.width >= 4,
+                  frame.height >= 10,
+                  frame.height <= 64,
+                  frame.minY >= displayCGFrame.minY - 8,
+                  frame.maxY <= displayCGFrame.minY + 72,
+                  frame.minX >= displayCGFrame.minX - 6,
+                  frame.maxX <= rightLimitCGX else {
+                continue
+            }
+
+            if idx < 2 && frame.maxX <= displayCGFrame.minX + 420 {
+                compactMaxX = compactMaxX.map { max($0, frame.maxX) } ?? frame.maxX
+            }
+            fullMaxX = fullMaxX.map { max($0, frame.maxX) } ?? frame.maxX
+        }
+
+        guard let resolvedCompact = compactMaxX ?? fullMaxX else {
+            return nil
+        }
+        let resolvedFull = max(resolvedCompact, fullMaxX ?? resolvedCompact)
+        return FrontmostMenuBarBounds(
+            compactTitleEndCGX: resolvedCompact + 10,
+            fullMenusEndCGX: resolvedFull + 12
+        )
     }
 
     /// Measures the right edge (global CoreGraphics X) of the frontmost app's ` + AppName`
@@ -408,10 +462,13 @@ final class MenuBarAXService: Sendable {
 
         // Scan ONLY the single menu bar window for the active display.
         let container: AXUIElement
+        let containerFrame: CGRect
         if let window = selectMenuBarAgentWindow(appElement: appElement, targetDisplayCGFrame: targetDisplayCGFrame) {
             container = window
+            containerFrame = copyFrame(window)
         } else if let extrasBar = copyElement(appElement, attribute: AXConst.extrasMenuBar as CFString) {
             container = extrasBar
+            containerFrame = .zero
         } else {
             return AgentScanOutput(items: [], overflowIndicator: nil, overflowElement: nil)
         }
@@ -421,11 +478,12 @@ final class MenuBarAXService: Sendable {
             return AgentScanOutput(items: [], overflowIndicator: nil, overflowElement: nil)
         }
 
-        var collected: [ScannedHandleItem] = []
-        var seenSignatureCounts: [String: Int] = [:]
+        var rawSlots: [RawAgentSlot] = []
+        rawSlots.reserveCapacity(slotElements.count)
         var overflowInfo: OverflowIndicatorInfo?
         var overflowHandle: UncheckedAXElement?
 
+        // Phase A: Collect raw slots and detect macOS 27's native overflow indicator.
         for (slotIndex, slotElement) in slotElements.prefix(160).enumerated() {
             let slotRole = copyString(slotElement, attribute: AXConst.role as CFString) ?? ""
             if slotRole == AXConst.applicationRole {
@@ -448,18 +506,43 @@ final class MenuBarAXService: Sendable {
                 continue
             }
 
-            if let extracted = extractSlotItem(
+            if let parsed = parseRawSlot(
                 slotElement: slotElement,
                 slotIndex: slotIndex,
                 agentPID: agent.pid,
-                appsByPID: appsByPID,
                 excludingPID: excludingPID,
-                seenSignatureCounts: &seenSignatureCounts,
                 overflowInfo: &overflowInfo,
                 overflowHandle: &overflowHandle
             ) {
-                collected.append(extracted)
+                rawSlots.append(parsed)
             }
+        }
+
+        // Phase B: Enrich inactive-display `[AXApplication]` wrapper slots (where MenuBarAgent omits
+        // inner `[AXButton]` metadata until that display becomes active) so `MenuBarItemID`, hover labels,
+        // template fallbacks, and cross-display live icon lookup remain 100% consistent across displays.
+        if rawSlots.contains(where: { $0.ownerPID > 0 && $0.ownerPID != agent.pid && !$0.details.hasDetailedMetadata }) {
+            enrichInactiveSlots(
+                &rawSlots,
+                appElement: appElement,
+                containerFrame: containerFrame,
+                agentPID: agent.pid
+            )
+        }
+
+        // Phase C: Finalize `DiscoveredMenuBarItem` records and handles.
+        var collected: [ScannedHandleItem] = []
+        collected.reserveCapacity(rawSlots.count)
+        var seenSignatureCounts: [String: Int] = [:]
+
+        for rawSlot in rawSlots {
+            let finalized = finalizeSlotItem(
+                rawSlot,
+                agentPID: agent.pid,
+                appsByPID: appsByPID,
+                seenSignatureCounts: &seenSignatureCounts
+            )
+            collected.append(finalized)
         }
 
         return AgentScanOutput(
@@ -480,18 +563,31 @@ final class MenuBarAXService: Sendable {
         var valueString: String?
         var innerFrame: CGRect = .zero
         var overflowFound: (info: OverflowIndicatorInfo, element: AXUIElement)?
+
+        var hasDetailedMetadata: Bool {
+            identifier != nil || title != nil || description != nil || valueString != nil || actionableElement != nil
+        }
     }
 
-    private func extractSlotItem(
+    private struct RawAgentSlot {
+        let slotElement: AXUIElement
+        let slotIndex: Int
+        let outerActions: Set<String>
+        let slotFrame: CGRect
+        let ownerPID: pid_t
+        let supportsPress: Bool
+        let supportsShowMenu: Bool
+        var details: SlotDetails
+    }
+
+    private func parseRawSlot(
         slotElement: AXUIElement,
         slotIndex: Int,
         agentPID: pid_t,
-        appsByPID: [pid_t: RunningAppDescriptor],
         excludingPID: pid_t,
-        seenSignatureCounts: inout [String: Int],
         overflowInfo: inout OverflowIndicatorInfo?,
         overflowHandle: inout UncheckedAXElement?
-    ) -> ScannedHandleItem? {
+    ) -> RawAgentSlot? {
         let outerFrame = copyFrame(slotElement)
         let outerActions = copyActions(slotElement)
         var details = SlotDetails()
@@ -504,7 +600,6 @@ final class MenuBarAXService: Sendable {
             return nil
         }
 
-        let primaryHandleElement = details.actionableElement ?? slotElement
         let supportsPress = details.supportsPress || outerActions.contains(AXConst.pressAction)
         let supportsShowMenu = details.supportsShowMenu || outerActions.contains(AXConst.showMenuAction)
 
@@ -513,7 +608,7 @@ final class MenuBarAXService: Sendable {
         }
 
         // Prefer the outer `AXGroup` slot frame (which captures the true native slot width, e.g. 17×33pt for
-        // iStat Menus Disks/Memory whose inner AXButton is only 3pt wide, and preserves exact collapsed maxX alignment).
+        // narrow inner AXButtons, and preserves exact collapsed maxX alignment).
         let slotFrame: CGRect
         if outerFrame.width >= 6 && outerFrame.width <= MenuBarItemClassifier.maxPlausibleIconWidth
             && outerFrame.height >= 8 && outerFrame.height <= MenuBarItemClassifier.maxPlausibleIconHeight {
@@ -529,6 +624,273 @@ final class MenuBarAXService: Sendable {
         if ownerPID == excludingPID {
             return nil
         }
+
+        return RawAgentSlot(
+            slotElement: slotElement,
+            slotIndex: slotIndex,
+            outerActions: outerActions,
+            slotFrame: slotFrame,
+            ownerPID: ownerPID,
+            supportsPress: supportsPress,
+            supportsShowMenu: supportsShowMenu,
+            details: details
+        )
+    }
+
+    private func enrichInactiveSlots(
+        _ rawSlots: inout [RawAgentSlot],
+        appElement: AXUIElement,
+        containerFrame: CGRect,
+        agentPID: pid_t
+    ) {
+        // Tier 1: Match against any sibling MenuBarAgent window (e.g. the currently active monitor)
+        // whose slots expose materialized `[AXButton]` metadata in identical left-to-right order.
+        let siblingDonors = collectSiblingWindowDonorMetadata(
+            appElement: appElement,
+            excludingContainerFrame: containerFrame,
+            agentPID: agentPID
+        )
+        if !siblingDonors.isEmpty {
+            applyDonorMetadata(siblingDonors, to: &rawSlots, agentPID: agentPID, widthTolerance: 4.0)
+        }
+
+        // Tier 2: Fallback to each still-unenriched process's own `AXExtrasMenuBar` (handles single-display edge cases).
+        var remainingPIDs: [pid_t] = []
+        var seenPIDs: Set<pid_t> = []
+        for slot in rawSlots where slot.ownerPID > 0 && slot.ownerPID != agentPID && !slot.details.hasDetailedMetadata {
+            if seenPIDs.insert(slot.ownerPID).inserted {
+                remainingPIDs.append(slot.ownerPID)
+            }
+        }
+        if !remainingPIDs.isEmpty {
+            let extrasDonors = collectAppExtrasDonorMetadata(forPIDs: remainingPIDs)
+            if !extrasDonors.isEmpty {
+                applyDonorMetadata(extrasDonors, to: &rawSlots, agentPID: agentPID, widthTolerance: 16.0)
+            }
+        }
+    }
+
+    private func applyDonorMetadata(
+        _ donors: [SlotDonorMetadata],
+        to rawSlots: inout [RawAgentSlot],
+        agentPID: pid_t,
+        widthTolerance: CGFloat
+    ) {
+        let targets: [SlotTargetDescriptor] = rawSlots.compactMap { slot in
+            guard slot.ownerPID > 0 && slot.ownerPID != agentPID else { return nil }
+            return SlotTargetDescriptor(
+                slotIndex: slot.slotIndex,
+                ownerPID: slot.ownerPID,
+                slotWidth: slot.slotFrame.width,
+                hasDetailedMetadata: slot.details.hasDetailedMetadata
+            )
+        }
+
+        let matched = SlotMetadataMatcher.match(
+            targets: targets,
+            donors: donors,
+            widthTolerance: widthTolerance
+        )
+        guard !matched.isEmpty else { return }
+
+        for index in rawSlots.indices {
+            guard let donor = matched[rawSlots[index].slotIndex] else { continue }
+            if rawSlots[index].details.identifier == nil {
+                rawSlots[index].details.identifier = donor.axIdentifier
+            }
+            if rawSlots[index].details.title == nil {
+                rawSlots[index].details.title = donor.title
+            }
+            if rawSlots[index].details.description == nil {
+                rawSlots[index].details.description = donor.axDescription
+            }
+            if rawSlots[index].details.valueString == nil {
+                rawSlots[index].details.valueString = donor.valueString
+            }
+        }
+    }
+
+    private func collectSiblingWindowDonorMetadata(
+        appElement: AXUIElement,
+        excludingContainerFrame: CGRect,
+        agentPID: pid_t
+    ) -> [SlotDonorMetadata] {
+        guard let windows = copyElementArray(appElement, attribute: AXConst.windows as CFString) else {
+            return []
+        }
+
+        for window in windows {
+            let frame = copyFrame(window)
+            guard frame.width >= 100, frame.height >= 16, frame.height <= 64 else {
+                continue
+            }
+            let sameWindow = abs(frame.minX - excludingContainerFrame.minX) <= 4
+                && abs(frame.minY - excludingContainerFrame.minY) <= 4
+            if sameWindow {
+                continue
+            }
+
+            guard let siblingSlots = copyElementArray(window, attribute: AXConst.children as CFString),
+                  !siblingSlots.isEmpty else {
+                continue
+            }
+
+            var keyedDonors: [(sortX: CGFloat, slotIndex: Int, donor: SlotDonorMetadata)] = []
+            for (slotIndex, slotElement) in siblingSlots.prefix(160).enumerated() {
+                let role = copyString(slotElement, attribute: AXConst.role as CFString) ?? ""
+                if role == AXConst.applicationRole { continue }
+
+                var details = SlotDetails()
+                inspectSlotSubtree(slotElement, depth: 0, agentPID: agentPID, details: &details)
+                if details.overflowFound != nil { continue }
+
+                let ownerPID = details.nonAgentPID
+                guard ownerPID > 0 && ownerPID != agentPID && details.hasDetailedMetadata else {
+                    continue
+                }
+
+                let outerFrame = copyFrame(slotElement)
+                let width = outerFrame.width >= 6 ? outerFrame.width : details.innerFrame.width
+                let sortX = outerFrame.width >= 6 ? outerFrame.minX : CGFloat(slotIndex)
+                let donor = SlotDonorMetadata(
+                    ownerPID: ownerPID,
+                    slotWidth: width,
+                    axIdentifier: details.identifier,
+                    title: details.title,
+                    axDescription: details.description,
+                    valueString: details.valueString
+                )
+                keyedDonors.append((sortX: sortX, slotIndex: slotIndex, donor: donor))
+            }
+
+            if !keyedDonors.isEmpty {
+                return keyedDonors
+                    .sorted { lhs, rhs in
+                        if abs(lhs.sortX - rhs.sortX) > 1 {
+                            return lhs.sortX < rhs.sortX
+                        }
+                        return lhs.slotIndex < rhs.slotIndex
+                    }
+                    .map(\.donor)
+            }
+        }
+        return []
+    }
+
+    private func collectAppExtrasDonorMetadata(forPIDs pids: [pid_t]) -> [SlotDonorMetadata] {
+        var donors: [SlotDonorMetadata] = []
+        for pid in pids {
+            let appElement = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(appElement, perAppMessagingTimeoutSeconds)
+            guard let extrasBar = copyElement(appElement, attribute: AXConst.extrasMenuBar as CFString),
+                  let children = copyElementArray(extrasBar, attribute: AXConst.children as CFString),
+                  !children.isEmpty else {
+                continue
+            }
+
+            var entries: [(sortX: CGFloat, index: Int, donor: SlotDonorMetadata)] = []
+            for (idx, child) in children.prefix(24).enumerated() {
+                let role = copyString(child, attribute: AXConst.role as CFString) ?? ""
+                if role == AXConst.applicationRole { continue }
+
+                let target = resolveActionableChildIfNeeded(child, role: role)
+                let identifier = copyString(target, attribute: AXConst.identifier as CFString)
+                    ?? copyString(child, attribute: AXConst.identifier as CFString)
+                if OverflowIndicatorInfo.isOverflowIdentifier(identifier) { continue }
+
+                let title = copyString(target, attribute: AXConst.title as CFString)
+                    ?? copyString(child, attribute: AXConst.title as CFString)
+                let description = copyString(target, attribute: AXConst.description as CFString)
+                    ?? copyString(child, attribute: AXConst.description as CFString)
+                let valueStr = copyString(target, attribute: AXConst.value as CFString)
+                    ?? copyString(child, attribute: AXConst.value as CFString)
+                var frame = copyFrame(target)
+                if frame == .zero { frame = copyFrame(child) }
+
+                let estimatedOuterWidth: CGFloat = frame.width > 0 ? (frame.width + 14) : 36
+                let sortX: CGFloat = frame.width > 0 ? frame.minX : CGFloat(idx)
+                entries.append((
+                    sortX: sortX,
+                    index: idx,
+                    donor: SlotDonorMetadata(
+                        ownerPID: pid,
+                        slotWidth: estimatedOuterWidth,
+                        axIdentifier: identifier,
+                        title: title,
+                        axDescription: description,
+                        valueString: valueStr
+                    )
+                ))
+            }
+
+            entries.sort { lhs, rhs in
+                if abs(lhs.sortX - rhs.sortX) > 1 {
+                    return lhs.sortX < rhs.sortX
+                }
+                return lhs.index < rhs.index
+            }
+            donors.append(contentsOf: entries.map(\.donor))
+        }
+        return donors
+    }
+
+    /// Deep fallback lookup locating an application's own `AXExtrasMenuBar` actionable item
+    /// when a status item on an inactive display cannot be triggered via `MenuBarAgent`.
+    func findAppExtrasActionableElement(
+        ownerPID: pid_t,
+        axIdentifier: String?,
+        occurrenceInPID: Int
+    ) async -> UncheckedAXElement? {
+        guard ownerPID > 0, AXIsProcessTrusted(), !Self.isSessionLocked() else { return nil }
+        return await Task.detached(priority: .userInitiated) { [self] in
+            let appElement = AXUIElementCreateApplication(ownerPID)
+            AXUIElementSetMessagingTimeout(appElement, self.perAppMessagingTimeoutSeconds)
+            guard let extrasBar = self.copyElement(appElement, attribute: AXConst.extrasMenuBar as CFString),
+                  let children = self.copyElementArray(extrasBar, attribute: AXConst.children as CFString),
+                  !children.isEmpty else {
+                return nil
+            }
+
+            var resolved: [(sortX: CGFloat, idx: Int, id: String?, element: AXUIElement)] = []
+            for (idx, child) in children.prefix(24).enumerated() {
+                let role = self.copyString(child, attribute: AXConst.role as CFString) ?? ""
+                if role == AXConst.applicationRole { continue }
+                let target = self.resolveActionableChildIfNeeded(child, role: role)
+                let id = self.copyString(target, attribute: AXConst.identifier as CFString)
+                    ?? self.copyString(child, attribute: AXConst.identifier as CFString)
+                if OverflowIndicatorInfo.isOverflowIdentifier(id) { continue }
+                var frame = self.copyFrame(target)
+                if frame == .zero { frame = self.copyFrame(child) }
+                resolved.append((sortX: frame.width > 0 ? frame.minX : CGFloat(idx), idx: idx, id: id, element: target))
+            }
+
+            resolved.sort { lhs, rhs in
+                if abs(lhs.sortX - rhs.sortX) > 1 {
+                    return lhs.sortX < rhs.sortX
+                }
+                return lhs.idx < rhs.idx
+            }
+
+            if let axIdentifier, !axIdentifier.isEmpty,
+               let exact = resolved.first(where: { $0.id == axIdentifier }) {
+                return UncheckedAXElement(exact.element)
+            }
+            if resolved.indices.contains(occurrenceInPID) {
+                return UncheckedAXElement(resolved[occurrenceInPID].element)
+            }
+            return resolved.first.map { UncheckedAXElement($0.element) }
+        }.value
+    }
+
+    private func finalizeSlotItem(
+        _ rawSlot: RawAgentSlot,
+        agentPID: pid_t,
+        appsByPID: [pid_t: RunningAppDescriptor],
+        seenSignatureCounts: inout [String: Int]
+    ) -> ScannedHandleItem {
+        let details = rawSlot.details
+        let primaryHandleElement = details.actionableElement ?? rawSlot.slotElement
+        let ownerPID = rawSlot.ownerPID
 
         let resolvedApp = (ownerPID > 0 && ownerPID != agentPID) ? appsByPID[ownerPID] : nil
         let identifier = details.identifier
@@ -547,7 +909,7 @@ final class MenuBarAXService: Sendable {
         let cleanDesc = Self.flattenNewlines(details.description)
         let cleanIdentifier = Self.flattenNewlines(identifier)
 
-        // Include ownerPID when multiple live instances of the same bundle exist (e.g. 3 OneDrive accounts)
+        // Include ownerPID when multiple live instances of the same bundle exist (e.g. multiple cloud accounts)
         // so IDs remain distinct and stable even if titles temporarily match.
         let pidKey = (ownerPID > 0 && ownerPID != agentPID) ? "#pid\(ownerPID)" : ""
         let sigKey = "\(ownerBundle ?? ownerName)\(pidKey)|\(cleanIdentifier ?? "")|\(cleanTitle ?? cleanDesc ?? "")"
@@ -574,16 +936,16 @@ final class MenuBarAXService: Sendable {
             title: cleanTitle,
             axDescription: cleanDesc,
             axIdentifier: cleanIdentifier,
-            cgFrame: slotFrame,
+            cgFrame: rawSlot.slotFrame,
             isSystemItem: isSystem,
-            supportsPress: supportsPress,
-            supportsShowMenu: supportsShowMenu,
+            supportsPress: rawSlot.supportsPress,
+            supportsShowMenu: rawSlot.supportsShowMenu,
             discoverySource: .menuBarAgent,
-            agentSlotIndex: slotIndex
+            agentSlotIndex: rawSlot.slotIndex
         )
 
-        let fallbackHandle: UncheckedAXElement? = (details.actionableElement != nil && outerActions.contains(AXConst.pressAction))
-            ? UncheckedAXElement(slotElement)
+        let fallbackHandle: UncheckedAXElement? = (details.actionableElement != nil && rawSlot.outerActions.contains(AXConst.pressAction))
+            ? UncheckedAXElement(rawSlot.slotElement)
             : nil
 
         return ScannedHandleItem(
@@ -602,8 +964,13 @@ final class MenuBarAXService: Sendable {
         guard depth <= 3 else { return }
 
         let role = copyString(element, attribute: AXConst.role as CFString) ?? ""
-        // Never recurse into a hosted `AXApplication` subtree.
+        // Never recurse into a hosted `AXApplication` subtree, but DO record its owning PID
+        // (macOS 27 wraps third-party slots on inactive secondary displays in `[AXApplication pid=<appPID>]`).
         if role == AXConst.applicationRole {
+            let pid = copyPID(element)
+            if pid > 0 && pid != agentPID && details.nonAgentPID == 0 {
+                details.nonAgentPID = pid
+            }
             return
         }
 

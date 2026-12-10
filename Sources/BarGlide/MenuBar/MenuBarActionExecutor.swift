@@ -26,20 +26,25 @@ final class MenuBarActionExecutor: Sendable {
         self.axService = axService
     }
 
-    /// Triggers the primary menu/action of a status item.
+    /// Triggers the primary menu/action of a status item on its target display.
     func triggerPrimaryAction(
         for classifiedItem: ClassifiedMenuBarItem,
         cachedHandle: UncheckedAXElement?,
         slotFallbackHandle: UncheckedAXElement? = nil,
         overflowIndicator: OverflowIndicatorInfo?,
-        overflowElement: UncheckedAXElement? = nil
+        overflowElement: UncheckedAXElement? = nil,
+        targetDisplayCGFrame: CGRect? = nil
     ) async -> MenuBarActionOutcome {
         guard AXIsProcessTrusted() else {
             return .failedMissingPermission
         }
 
-        // 1. Try cached AX handle first (lowest latency).
-        if let cachedHandle {
+        let isSystemItem = classifiedItem.item.isSystemItem
+
+        // 1. Try cached AX handle first (lowest latency) ONLY when it is a materialized direct control
+        //    (`AXButton` / `AXMenuBarItem` or system item). Inactive secondary-display outer `AXGroup`
+        //    wrappers around `[AXApplication]` must not short-circuit as a silent no-op while collapsed.
+        if let cachedHandle, isDirectStatusControl(cachedHandle.raw, isSystemItem: isSystemItem) {
             if performAXAction(cachedHandle.raw, action: AXConst.pressAction as CFString) {
                 return .openedViaAXPress
             }
@@ -48,8 +53,8 @@ final class MenuBarActionExecutor: Sendable {
             }
         }
 
-        // 1b. Try MenuBarAgent's outer slot AXGroup handle before doing a full rescan.
-        if let slotFallbackHandle {
+        // 1b. Try MenuBarAgent's outer slot AXGroup handle for system items before doing a full rescan.
+        if isSystemItem, let slotFallbackHandle {
             if performAXAction(slotFallbackHandle.raw, action: AXConst.pressAction as CFString) {
                 return .openedViaAXPress
             }
@@ -58,9 +63,13 @@ final class MenuBarActionExecutor: Sendable {
             }
         }
 
-        // 2. Refresh AX handles (macOS 27 MenuBarAgent elements can become stale after reflows).
-        let freshScan = await axService.scan()
-        if let freshHandle = freshScan.elementHandles[classifiedItem.id] {
+        // 2. Refresh AX handles strictly on `targetDisplayCGFrame` so multi-monitor setups never target the wrong screen.
+        let freshScan = await axService.scan(targetDisplayCGFrame: targetDisplayCGFrame)
+        let freshMatch = resolveMatchedItem(in: freshScan, for: classifiedItem)
+        let freshHandle = freshMatch.flatMap { freshScan.elementHandles[$0.id] }
+        let freshFallback = freshMatch.flatMap { freshScan.slotFallbackHandles[$0.id] }
+
+        if let freshHandle, isDirectStatusControl(freshHandle.raw, isSystemItem: isSystemItem) {
             if performAXAction(freshHandle.raw, action: AXConst.pressAction as CFString) {
                 return .openedViaAXPress
             }
@@ -68,7 +77,7 @@ final class MenuBarActionExecutor: Sendable {
                 return .openedViaAXShowMenu
             }
         }
-        if let freshFallback = freshScan.slotFallbackHandles[classifiedItem.id] {
+        if isSystemItem, let freshFallback {
             if performAXAction(freshFallback.raw, action: AXConst.pressAction as CFString) {
                 return .openedViaAXPress
             }
@@ -77,25 +86,25 @@ final class MenuBarActionExecutor: Sendable {
         // 3. Only send a cursor-restoring synthetic click when the item is genuinely visible on-row
         //    (NEVER click a collapsed parked frame sitting behind `<`!).
         let freshOverflow = freshScan.overflowIndicator ?? overflowIndicator
-        let freshFrame = freshScan.rawItems.first(where: { $0.id == classifiedItem.id })?.cgFrame ?? classifiedItem.item.cgFrame
+        let freshFrame = freshMatch?.cgFrame ?? classifiedItem.item.cgFrame
         let isParkedBehindOverflow = (freshOverflow?.isExpanded == false)
             && (freshOverflow.map { freshFrame.maxX > $0.cgFrame.minX + 2 && freshFrame.minX < $0.cgFrame.maxX + 3 } ?? false)
 
-        if classifiedItem.placement != .overflowed && !isParkedBehindOverflow && isClickableOnScreenFrame(freshFrame) {
+        if classifiedItem.placement != .overflowed && !isParkedBehindOverflow && isClickableOnScreenFrame(freshFrame, displayCGFrame: targetDisplayCGFrame) {
             let center = CGPoint(x: freshFrame.midX, y: freshFrame.midY)
             if await postRestoringClick(at: center, button: .left) {
                 return .openedViaSyntheticClick
             }
         }
 
-        // 4. Last resort for overflow-collapsed items whose direct AXPress failed:
-        //    expand the native `«` indicator directly via AXPress (zero cursor jump!), then press the item.
+        // 4. For overflow-collapsed items whose direct AXPress was unavailable (including inactive secondary displays):
+        //    expand the native `«` indicator directly via AXPress (zero cursor jump!), then press or click on-row.
         if let overflow = freshOverflow, !overflow.isExpanded {
             let liveOverflowElement = freshScan.overflowElement ?? overflowElement
             let expandedNative: Bool
             if let liveOverflowElement, performAXAction(liveOverflowElement.raw, action: AXConst.pressAction as CFString) {
                 expandedNative = true
-            } else if isClickableOnScreenFrame(overflow.cgFrame) {
+            } else if isClickableOnScreenFrame(overflow.cgFrame, displayCGFrame: targetDisplayCGFrame) {
                 let overflowCenter = CGPoint(x: overflow.cgFrame.midX, y: overflow.cgFrame.midY)
                 expandedNative = await postRestoringClick(at: overflowCenter, button: .left)
             } else {
@@ -104,8 +113,12 @@ final class MenuBarActionExecutor: Sendable {
 
             if expandedNative {
                 try? await Task.sleep(for: .milliseconds(150))
-                let expandedScan = await axService.scan()
-                if let expandedHandle = expandedScan.elementHandles[classifiedItem.id] {
+                let expandedScan = await axService.scan(targetDisplayCGFrame: targetDisplayCGFrame)
+                let expandedMatch = resolveMatchedItem(in: expandedScan, for: classifiedItem)
+                let expandedHandle = expandedMatch.flatMap { expandedScan.elementHandles[$0.id] }
+                let expandedFallback = expandedMatch.flatMap { expandedScan.slotFallbackHandles[$0.id] }
+
+                if let expandedHandle, isDirectStatusControl(expandedHandle.raw, isSystemItem: isSystemItem) {
                     if performAXAction(expandedHandle.raw, action: AXConst.pressAction as CFString) {
                         return .openedViaAXPress
                     }
@@ -113,18 +126,45 @@ final class MenuBarActionExecutor: Sendable {
                         return .openedViaAXShowMenu
                     }
                 }
-                if let expandedFallback = expandedScan.slotFallbackHandles[classifiedItem.id],
-                   performAXAction(expandedFallback.raw, action: AXConst.pressAction as CFString) {
-                    return .openedViaAXPress
-                }
-                if let expandedItem = expandedScan.rawItems.first(where: { $0.id == classifiedItem.id }),
-                   isClickableOnScreenFrame(expandedItem.cgFrame),
-                   expandedItem.cgFrame.minX < (overflow.cgFrame.minX - 40) {
+                if let expandedItem = expandedMatch,
+                   isClickableOnScreenFrame(expandedItem.cgFrame, displayCGFrame: targetDisplayCGFrame),
+                   expandedItem.cgFrame.minX < (overflow.cgFrame.minX - 24) {
                     let center = CGPoint(x: expandedItem.cgFrame.midX, y: expandedItem.cgFrame.midY)
                     if await postRestoringClick(at: center, button: .left) {
                         return .openedViaSyntheticClick
                     }
                 }
+                if let expandedHandle, performAXAction(expandedHandle.raw, action: AXConst.pressAction as CFString) {
+                    return .openedViaAXPress
+                }
+                if let expandedFallback, performAXAction(expandedFallback.raw, action: AXConst.pressAction as CFString) {
+                    return .openedViaAXPress
+                }
+            }
+        }
+
+        // 5. Deep fallback for deeply-clipped items or unmaterialized secondary-display slots:
+        //    try outer AXGroup AXPress and the owning application's own `AXExtrasMenuBar` control.
+        let pidOccurrence = occurrenceIndexWithinPID(for: classifiedItem.item, in: freshScan.rawItems)
+        if let appExtrasHandle = await axService.findAppExtrasActionableElement(
+            ownerPID: classifiedItem.item.ownerPID,
+            axIdentifier: classifiedItem.item.axIdentifier,
+            occurrenceInPID: pidOccurrence
+        ) {
+            if performAXAction(appExtrasHandle.raw, action: AXConst.pressAction as CFString) {
+                return .openedViaAXPress
+            }
+            if performAXAction(appExtrasHandle.raw, action: AXConst.showMenuAction as CFString) {
+                return .openedViaAXShowMenu
+            }
+        }
+
+        if let outerHandle = freshHandle ?? cachedHandle ?? slotFallbackHandle {
+            if performAXAction(outerHandle.raw, action: AXConst.pressAction as CFString) {
+                return .openedViaAXPress
+            }
+            if performAXAction(outerHandle.raw, action: AXConst.showMenuAction as CFString) {
+                return .openedViaAXShowMenu
             }
         }
 
@@ -137,7 +177,8 @@ final class MenuBarActionExecutor: Sendable {
         for classifiedItem: ClassifiedMenuBarItem,
         cachedHandle: UncheckedAXElement?,
         slotFallbackHandle: UncheckedAXElement? = nil,
-        overflowElement: UncheckedAXElement? = nil
+        overflowElement: UncheckedAXElement? = nil,
+        targetDisplayCGFrame: CGRect? = nil
     ) async -> MenuBarActionOutcome {
         guard AXIsProcessTrusted() else {
             return .failedMissingPermission
@@ -147,14 +188,14 @@ final class MenuBarActionExecutor: Sendable {
             return .openedViaAXShowMenu
         }
 
-        let freshScan = await axService.scan()
+        let freshScan = await axService.scan(targetDisplayCGFrame: targetDisplayCGFrame)
         if let freshHandle = freshScan.elementHandles[classifiedItem.id],
            performAXAction(freshHandle.raw, action: AXConst.showMenuAction as CFString) {
             return .openedViaAXShowMenu
         }
 
         let freshFrame = freshScan.rawItems.first(where: { $0.id == classifiedItem.id })?.cgFrame ?? classifiedItem.item.cgFrame
-        if classifiedItem.placement != .overflowed && isClickableOnScreenFrame(freshFrame) {
+        if classifiedItem.placement != .overflowed && isClickableOnScreenFrame(freshFrame, displayCGFrame: targetDisplayCGFrame) {
             let center = CGPoint(x: freshFrame.midX, y: freshFrame.midY)
             if await postRestoringClick(at: center, button: .right) {
                 return .openedViaSyntheticClick
@@ -166,7 +207,8 @@ final class MenuBarActionExecutor: Sendable {
             cachedHandle: cachedHandle,
             slotFallbackHandle: slotFallbackHandle,
             overflowIndicator: freshScan.overflowIndicator,
-            overflowElement: freshScan.overflowElement ?? overflowElement
+            overflowElement: freshScan.overflowElement ?? overflowElement,
+            targetDisplayCGFrame: targetDisplayCGFrame
         )
     }
 
@@ -189,14 +231,75 @@ final class MenuBarActionExecutor: Sendable {
 
     // MARK: - Helpers
 
+    private func isDirectStatusControl(_ element: AXUIElement, isSystemItem: Bool) -> Bool {
+        if isSystemItem {
+            return true
+        }
+        var roleRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, AXConst.role as CFString, &roleRef) == .success,
+              let role = roleRef as? String else {
+            return false
+        }
+        return role == AXConst.buttonRole || role == AXConst.menuBarItemRole
+    }
+
+    private func resolveMatchedItem(
+        in scan: MenuBarAXScanResult,
+        for classifiedItem: ClassifiedMenuBarItem
+    ) -> DiscoveredMenuBarItem? {
+        if let exact = scan.rawItems.first(where: { $0.id == classifiedItem.id }) {
+            return exact
+        }
+        let targetPID = classifiedItem.item.ownerPID
+        guard targetPID > 0 else { return nil }
+        if let axID = classifiedItem.item.axIdentifier, !axID.isEmpty,
+           let byPIDAndID = scan.rawItems.first(where: { $0.ownerPID == targetPID && $0.axIdentifier == axID }) {
+            return byPIDAndID
+        }
+        let samePID = scan.rawItems.filter { $0.ownerPID == targetPID }
+        if samePID.count == 1 {
+            return samePID[0]
+        }
+        if let targetSlot = classifiedItem.item.agentSlotIndex,
+           let bySlot = samePID.first(where: { $0.agentSlotIndex == targetSlot }) {
+            return bySlot
+        }
+        return nil
+    }
+
+    private func occurrenceIndexWithinPID(
+        for target: DiscoveredMenuBarItem,
+        in items: [DiscoveredMenuBarItem]
+    ) -> Int {
+        guard target.ownerPID > 0 else { return 0 }
+        let samePID = items
+            .filter { $0.ownerPID == target.ownerPID }
+            .sorted { lhs, rhs in
+                let ls = lhs.agentSlotIndex ?? Int.max
+                let rs = rhs.agentSlotIndex ?? Int.max
+                if ls != rs { return ls < rs }
+                return lhs.cgFrame.minX < rhs.cgFrame.minX
+            }
+        return samePID.firstIndex(where: { $0.id == target.id || ($0.agentSlotIndex != nil && $0.agentSlotIndex == target.agentSlotIndex) }) ?? 0
+    }
+
     private func performAXAction(_ element: AXUIElement, action: CFString) -> Bool {
         AXUIElementSetMessagingTimeout(element, 0.25)
         let status = AXUIElementPerformAction(element, action)
         return status == .success
     }
 
-    private func isClickableOnScreenFrame(_ frame: CGRect) -> Bool {
-        frame.width >= 4 && frame.height >= 4 && frame.minY >= -2 && frame.minY <= 80
+    private func isClickableOnScreenFrame(_ frame: CGRect, displayCGFrame: CGRect?) -> Bool {
+        guard frame.width >= 4, frame.height >= 4, frame.height <= 64 else {
+            return false
+        }
+        if let displayCGFrame {
+            return frame.maxX > displayCGFrame.minX
+                && frame.minX < displayCGFrame.maxX
+                && frame.minY >= displayCGFrame.minY - 6
+                && frame.maxY <= displayCGFrame.minY + 80
+        }
+        return true
     }
 
     private func postRestoringClick(at cgPoint: CGPoint, button: CGMouseButton) async -> Bool {

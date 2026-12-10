@@ -42,7 +42,7 @@ public enum MenuBarItemClassifier {
         }
 
         // 2. Deduplicate overlapping or repeated entries from MenuBarAgent and AXExtrasMenuBar.
-        let deduplicated = deduplicate(filtered)
+        let deduplicated = deduplicate(filtered, geometry: geometry)
 
         // 3. Detect macOS 27 collapsed/stacked overflow items (AssignCollapsedOverflowFramesPass):
         //    When collapsed, MenuBarAgent stacks all hidden items right-aligned behind `menu-bar-overflow-indicator`
@@ -96,12 +96,15 @@ public enum MenuBarItemClassifier {
     }
 
     /// Merges duplicates where `MenuBarAgent` and/or an app's `AXExtrasMenuBar` report the same status item.
-    public static func deduplicate(_ items: [DiscoveredMenuBarItem]) -> [DiscoveredMenuBarItem] {
+    public static func deduplicate(
+        _ items: [DiscoveredMenuBarItem],
+        geometry: ScreenMenuBarGeometry? = nil
+    ) -> [DiscoveredMenuBarItem] {
         var result: [DiscoveredMenuBarItem] = []
 
         for candidate in items {
-            if let existingIndex = result.firstIndex(where: { matchesSameItem($0, candidate) }) {
-                result[existingIndex] = merge(result[existingIndex], candidate)
+            if let existingIndex = result.firstIndex(where: { matchesSameItem($0, candidate, geometry: geometry) }) {
+                result[existingIndex] = merge(result[existingIndex], candidate, geometry: geometry)
             } else {
                 result.append(candidate)
             }
@@ -152,7 +155,11 @@ public enum MenuBarItemClassifier {
         return stacked
     }
 
-    private static func matchesSameItem(_ lhs: DiscoveredMenuBarItem, _ rhs: DiscoveredMenuBarItem) -> Bool {
+    private static func matchesSameItem(
+        _ lhs: DiscoveredMenuBarItem,
+        _ rhs: DiscoveredMenuBarItem,
+        geometry: ScreenMenuBarGeometry?
+    ) -> Bool {
         // Two distinct direct slots inside MenuBarAgent's AXWindow are NEVER duplicates of each other,
         // even when collapsed/stacked at identical parked coordinates (e.g., 3 OneDrive accounts or stacked apps).
         if let lhsSlot = lhs.agentSlotIndex, let rhsSlot = rhs.agentSlotIndex, lhsSlot != rhsSlot {
@@ -168,8 +175,8 @@ public enum MenuBarItemClassifier {
             return false
         }
 
-        let lhsOnRow = isOnMenuBarRowFrame(lhs.cgFrame)
-        let rhsOnRow = isOnMenuBarRowFrame(rhs.cgFrame)
+        let lhsOnRow = isOnMenuBarRowFrame(lhs.cgFrame, geometry: geometry)
+        let rhsOnRow = isOnMenuBarRowFrame(rhs.cgFrame, geometry: geometry)
 
         // Two physically distinct on-row icons sitting side-by-side (> 12pt apart) are always separate items
         // (for example multiple OneDrive accounts or Stats CPU + RAM monitors).
@@ -239,11 +246,18 @@ public enum MenuBarItemClassifier {
         return false
     }
 
-    private static func isOnMenuBarRowFrame(_ frame: CGRect) -> Bool {
-        frame.width >= 2 && frame.height >= 2 && frame.minY >= -12 && frame.maxY <= 80
+    private static func isOnMenuBarRowFrame(_ frame: CGRect, geometry: ScreenMenuBarGeometry?) -> Bool {
+        if let geometry {
+            return geometry.isOnMenuBarRow(cgFrame: frame)
+        }
+        return frame.width >= 2 && frame.height >= 2 && frame.height <= maxPlausibleIconHeight && frame.minY >= -12 && frame.maxY <= 80
     }
 
-    private static func merge(_ lhs: DiscoveredMenuBarItem, _ rhs: DiscoveredMenuBarItem) -> DiscoveredMenuBarItem {
+    private static func merge(
+        _ lhs: DiscoveredMenuBarItem,
+        _ rhs: DiscoveredMenuBarItem,
+        geometry: ScreenMenuBarGeometry?
+    ) -> DiscoveredMenuBarItem {
         let lhsIsWrapper = lhs.bundleIdentifier == "com.apple.MenuBarAgent" && !lhs.isSystemItem
         let rhsIsWrapper = rhs.bundleIdentifier == "com.apple.MenuBarAgent" && !rhs.isSystemItem
 
@@ -264,10 +278,10 @@ public enum MenuBarItemClassifier {
         }
 
         let mergedFrame: CGRect = {
-            if isOnMenuBarRowFrame(primary.cgFrame) {
+            if isOnMenuBarRowFrame(primary.cgFrame, geometry: geometry) {
                 return primary.cgFrame
             }
-            if isOnMenuBarRowFrame(secondary.cgFrame) {
+            if isOnMenuBarRowFrame(secondary.cgFrame, geometry: geometry) {
                 return secondary.cgFrame
             }
             if primary.cgFrame.width >= 2 && primary.cgFrame.height >= 2 {
@@ -313,6 +327,10 @@ public enum MenuBarItemClassifier {
                 return !lhsOnRow
             }
 
+            if let lSlot = lhs.item.agentSlotIndex, let rSlot = rhs.item.agentSlotIndex, lSlot != rSlot {
+                return lSlot < rSlot
+            }
+
             if let lRank = lhs.preferredOrderRank, let rRank = rhs.preferredOrderRank, abs(lRank - rRank) > 0.001 {
                 return lRank > rRank
             }
@@ -321,10 +339,6 @@ public enum MenuBarItemClassifier {
             }
             if lhs.preferredOrderRank == nil && rhs.preferredOrderRank != nil {
                 return false
-            }
-
-            if let lSlot = lhs.item.agentSlotIndex, let rSlot = rhs.item.agentSlotIndex, lSlot != rSlot {
-                return lSlot < rSlot
             }
 
             let nameOrder = lhs.item.displayName.localizedCaseInsensitiveCompare(rhs.item.displayName)

@@ -16,6 +16,7 @@ final class PermissionManager {
 
     private var pollTimer: Timer?
     private var onAccessibilityGranted: (() -> Void)?
+    private var onScreenRecordingGranted: (() -> Void)?
 
     init() {
         self.hasAccessibilityPermission = AXIsProcessTrusted()
@@ -24,6 +25,10 @@ final class PermissionManager {
 
     func setOnAccessibilityGranted(_ handler: @escaping () -> Void) {
         self.onAccessibilityGranted = handler
+    }
+
+    func setOnScreenRecordingGranted(_ handler: @escaping () -> Void) {
+        self.onScreenRecordingGranted = handler
     }
 
     /// Refreshes both permission states synchronously without triggering system prompts.
@@ -39,6 +44,7 @@ final class PermissionManager {
         }
         if !previousScreenRecording && hasScreenRecordingPermission {
             screenRecordingRestartHintVisible = true
+            onScreenRecordingGranted?()
         }
     }
 

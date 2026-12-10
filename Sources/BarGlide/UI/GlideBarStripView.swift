@@ -755,6 +755,8 @@ final class GlideBarStripView: NSView {
                     context: context
                 )
             } else {
+                context.saveGState()
+                context.interpolationQuality = .high
                 tile.image.draw(
                     in: iconRect,
                     from: .zero,
@@ -763,6 +765,7 @@ final class GlideBarStripView: NSView {
                     respectFlipped: true,
                     hints: nil
                 )
+                context.restoreGState()
             }
         }
 

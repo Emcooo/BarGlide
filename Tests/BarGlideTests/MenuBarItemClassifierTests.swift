@@ -486,4 +486,148 @@ final class MenuBarItemClassifierTests: XCTestCase {
         XCTAssertTrue(snapshot.visibleRightOfNotchItems.contains { $0.item.ownerName == "Maccy" })
         XCTAssertTrue(snapshot.visibleRightOfNotchItems.contains { $0.item.axIdentifier == "com.apple.menuextra.clock" })
     }
+
+    func testClassifiesSecondaryNotchedDisplayAtNonZeroCGYCorrectly() {
+        // Primary display is 3440x1440; notched MacBook secondary display sits at AppKit (3440, -165, 1512, 982)
+        // -> CG Y = 1440 - (-165 + 982) = 623.0!
+        let metrics = ScreenMetrics(
+            displayID: 2,
+            localizedName: "Built-in Retina Display",
+            appKitFrame: CGRect(x: 3440, y: -165, width: 1512, height: 982),
+            appKitVisibleFrame: CGRect(x: 3440, y: -165, width: 1512, height: 950),
+            auxiliaryTopLeftArea: CGRect(x: 3440, y: 785, width: 663.5, height: 32),
+            auxiliaryTopRightArea: CGRect(x: 4288.5, y: 785, width: 663.5, height: 32),
+            safeAreaTopInset: 32,
+            backingScaleFactor: 2.0
+        )
+        let geometry = ScreenMenuBarGeometry(
+            metrics: metrics,
+            converter: ScreenCoordinateConverter(primaryDisplayHeight: 1440)
+        )
+        XCTAssertEqual(geometry.cgMenuBarRect.minY, 623, accuracy: 0.5)
+        XCTAssertEqual(geometry.menuBarHeight, 33, accuracy: 0.5)
+
+        let overflow = OverflowIndicatorInfo(
+            cgFrame: CGRect(x: 4465.5, y: 624, width: 18, height: 30),
+            axDescription: "Ausgeblendete Menüleistenobjekte einblenden",
+            isExpanded: false
+        )
+
+        let collapsedItem = DiscoveredMenuBarItem(
+            id: MenuBarItemID(bundleIdentifier: "com.knollsoft.Rectangle", ownerName: "Rectangle", axIdentifier: nil, title: nil, occurrenceIndex: 0),
+            ownerPID: 780,
+            bundleIdentifier: "com.knollsoft.Rectangle",
+            ownerName: "Rectangle",
+            title: nil,
+            axDescription: "Rectangle",
+            axIdentifier: nil,
+            cgFrame: CGRect(x: 4444.5, y: 623, width: 38, height: 33),
+            isSystemItem: false,
+            supportsPress: true,
+            supportsShowMenu: false,
+            discoverySource: .menuBarAgent,
+            agentSlotIndex: 3
+        )
+        let visibleItem = DiscoveredMenuBarItem(
+            id: MenuBarItemID(bundleIdentifier: "org.p0deje.Maccy", ownerName: "Maccy", axIdentifier: nil, title: nil, occurrenceIndex: 0),
+            ownerPID: 793,
+            bundleIdentifier: "org.p0deje.Maccy",
+            ownerName: "Maccy",
+            title: nil,
+            axDescription: "Maccy",
+            axIdentifier: nil,
+            cgFrame: CGRect(x: 4490.5, y: 623, width: 32, height: 33),
+            isSystemItem: false,
+            supportsPress: true,
+            supportsShowMenu: false,
+            discoverySource: .menuBarAgent,
+            agentSlotIndex: 20
+        )
+
+        let snapshot = MenuBarItemClassifier.classify(
+            rawItems: [collapsedItem, visibleItem],
+            geometry: geometry,
+            overflowIndicator: overflow,
+            pinnedIDs: [],
+            preferredPositions: [:]
+        )
+
+        XCTAssertEqual(snapshot.scrollableItems.map(\.item.ownerName), ["Rectangle"])
+        XCTAssertEqual(snapshot.visibleRightOfNotchItems.map(\.item.ownerName), ["Maccy"])
+    }
+
+    func testAgentSlotIndexPreservesNativeLeftToRightOrderOverPartialPreferredPositions() {
+        let geometry = notchedGeometry()
+        let overflow = OverflowIndicatorInfo(
+            cgFrame: CGRect(x: 987.5, y: 1.0, width: 18.0, height: 30.0),
+            axDescription: "Ausgeblendete Menüleistenobjekte einblenden",
+            isExpanded: false
+        )
+
+        let rawItems: [DiscoveredMenuBarItem] = [
+            DiscoveredMenuBarItem(
+                id: MenuBarItemID(bundleIdentifier: "com.example.first", ownerName: "First", axIdentifier: "Item-0", title: "First"),
+                ownerPID: 101,
+                bundleIdentifier: "com.example.first",
+                ownerName: "First",
+                title: "First",
+                axDescription: nil,
+                axIdentifier: "Item-0",
+                cgFrame: CGRect(x: 966.5, y: 0, width: 38, height: 33),
+                isSystemItem: false,
+                supportsPress: true,
+                supportsShowMenu: false,
+                discoverySource: .menuBarAgent,
+                agentSlotIndex: 0
+            ),
+            DiscoveredMenuBarItem(
+                id: MenuBarItemID(bundleIdentifier: "com.example.unranked", ownerName: "UnrankedMiddle", axIdentifier: nil, title: nil),
+                ownerPID: 102,
+                bundleIdentifier: "com.example.unranked",
+                ownerName: "UnrankedMiddle",
+                title: nil,
+                axDescription: nil,
+                axIdentifier: nil,
+                cgFrame: CGRect(x: 966.5, y: 0, width: 38, height: 33),
+                isSystemItem: false,
+                supportsPress: true,
+                supportsShowMenu: false,
+                discoverySource: .menuBarAgent,
+                agentSlotIndex: 1
+            ),
+            DiscoveredMenuBarItem(
+                id: MenuBarItemID(bundleIdentifier: "com.example.last", ownerName: "LastNearNotch", axIdentifier: "Item-0", title: "LastNearNotch"),
+                ownerPID: 103,
+                bundleIdentifier: "com.example.last",
+                ownerName: "LastNearNotch",
+                title: "LastNearNotch",
+                axDescription: nil,
+                axIdentifier: "Item-0",
+                cgFrame: CGRect(x: 965.5, y: 0, width: 39, height: 33),
+                isSystemItem: false,
+                supportsPress: true,
+                supportsShowMenu: false,
+                discoverySource: .menuBarAgent,
+                agentSlotIndex: 2
+            )
+        ]
+
+        let preferredPositions: [String: Double] = [
+            "status:com.example.first::Item-0": 800,
+            "status:com.example.last::Item-0": 457
+        ]
+
+        let snapshot = MenuBarItemClassifier.classify(
+            rawItems: rawItems,
+            geometry: geometry,
+            overflowIndicator: overflow,
+            pinnedIDs: [],
+            preferredPositions: preferredPositions
+        )
+
+        XCTAssertEqual(
+            snapshot.scrollableItems.map(\.item.ownerName),
+            ["First", "UnrankedMiddle", "LastNearNotch"]
+        )
+    }
 }

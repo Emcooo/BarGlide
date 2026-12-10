@@ -102,4 +102,31 @@ final class ScrollInputMapperTests: XCTestCase {
         let mouseWheelTick = ScrollWheelSample(deltaX: 0, deltaY: -1, isContinuous: false)
         XCTAssertTrue(ScrollInputMapper.shouldRevealBar(for: mouseWheelTick, settings: settings))
     }
+
+    func testSmoothContinuousMouseWheelWithoutPhaseMapsToSmoothStepAndNeverLocksGestureTracking() {
+        let settings = BarGlideSettings(
+            mapVerticalWheelToHorizontal: true,
+            invertMouseWheelDirection: false,
+            scrollSensitivity: 1.0
+        )
+        // Emulates Logi Options+ / smooth mouse wheel: continuous pixel deltas with phase == .none & momentumPhase == .none
+        let smoothWheelDown = ScrollWheelSample(
+            deltaX: 0,
+            deltaY: -4.0,
+            isContinuous: true,
+            phase: .none,
+            momentumPhase: .none
+        )
+
+        let command = ScrollInputMapper.map(sample: smoothWheelDown, settings: settings)
+        guard case .smoothStep(let delta) = command else {
+            return XCTFail("Expected .smoothStep for phaseless continuous mouse wheel, got \(command)")
+        }
+        XCTAssertGreaterThanOrEqual(delta, 18.0)
+
+        var physics = ScrollPhysicsEngine(currentOffset: 0, maxOffset: 400)
+        physics.apply(command)
+        XCTAssertFalse(physics.isTrackingGesture)
+        XCTAssertTrue(physics.needsAnimationTick)
+    }
 }

@@ -90,7 +90,9 @@ public struct ScreenMenuBarGeometry: Equatable, Sendable {
         let auxHeight = max(validAuxLeft?.height ?? 0, validAuxRight?.height ?? 0)
         let effectiveBarHeight: CGFloat
         if detectedNotch {
-            effectiveBarHeight = max(auxHeight, max(metrics.safeAreaTopInset, topVisibleInset))
+            let rawNotchHeight = max(auxHeight, max(metrics.safeAreaTopInset, topVisibleInset))
+            // On macOS 27 Retina MacBooks with 32pt safeAreaTopInset, Window Server's "Menubar" layer is 33pt tall.
+            effectiveBarHeight = (rawNotchHeight >= 31 && rawNotchHeight < 33) ? 33 : rawNotchHeight
         } else if topVisibleInset >= 18 {
             effectiveBarHeight = topVisibleInset
         } else {
@@ -112,11 +114,23 @@ public struct ScreenMenuBarGeometry: Equatable, Sendable {
         self.cgMenuBarRect = cgBarRect
 
         if let leftArea = validAuxLeft, let rightArea = validAuxRight {
-            self.appKitLeftOfNotchRect = leftArea
-            self.appKitRightOfNotchRect = rightArea
+            let alignedLeft = CGRect(
+                x: leftArea.minX,
+                y: appKitMenuBarRect.minY,
+                width: leftArea.width,
+                height: effectiveBarHeight
+            )
+            let alignedRight = CGRect(
+                x: rightArea.minX,
+                y: appKitMenuBarRect.minY,
+                width: rightArea.width,
+                height: effectiveBarHeight
+            )
+            self.appKitLeftOfNotchRect = alignedLeft
+            self.appKitRightOfNotchRect = alignedRight
 
-            let cgLeft = converter.appKitToCG(rect: leftArea)
-            let cgRight = converter.appKitToCG(rect: rightArea)
+            let cgLeft = converter.appKitToCG(rect: alignedLeft)
+            let cgRight = converter.appKitToCG(rect: alignedRight)
             self.cgLeftOfNotchRect = cgLeft
             self.cgRightOfNotchRect = cgRight
 

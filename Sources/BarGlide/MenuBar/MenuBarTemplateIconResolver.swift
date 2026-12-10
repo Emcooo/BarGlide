@@ -24,7 +24,6 @@ enum MenuBarTemplateIconResolver {
         "TrayIcon",
         "status_icon",
         "menubar_icon",
-        "MuroIcon-Dark",
         "ollamaDark"
     ]
 
@@ -218,7 +217,38 @@ enum MenuBarTemplateIconResolver {
         let size = image.size
         guard size.width >= 8, size.height >= 8 else { return false }
         let aspect = max(size.width / size.height, size.height / size.width)
-        return aspect <= 3.0
+        guard aspect <= 3.0 else { return false }
+
+        // Reject opaque square non-template app icons that would turn into solid white rectangles
+        // when masked as monochrome menu bar templates.
+        if !image.isTemplate {
+            let sampleSize = 24
+            var proposed = NSRect(origin: .zero, size: size)
+            if let cgImage = image.cgImage(forProposedRect: &proposed, context: nil, hints: nil) {
+                var pixels = [UInt8](repeating: 0, count: sampleSize * sampleSize * 4)
+                let colorSpace = CGColorSpaceCreateDeviceRGB()
+                if let ctx = CGContext(
+                    data: &pixels,
+                    width: sampleSize,
+                    height: sampleSize,
+                    bitsPerComponent: 8,
+                    bytesPerRow: sampleSize * 4,
+                    space: colorSpace,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                ) {
+                    ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: sampleSize, height: sampleSize))
+                    var opaqueCount = 0
+                    for idx in stride(from: 3, to: pixels.count, by: 4) where pixels[idx] > 200 {
+                        opaqueCount += 1
+                    }
+                    let opaqueRatio = Double(opaqueCount) / Double(sampleSize * sampleSize)
+                    if opaqueRatio > 0.72 {
+                        return false
+                    }
+                }
+            }
+        }
+        return true
     }
 
     private static func normalizeToMenuBarTemplate(_ source: NSImage) -> NSImage {

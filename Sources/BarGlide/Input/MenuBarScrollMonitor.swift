@@ -104,9 +104,22 @@ private final class ScrollTapBridge: @unchecked Sendable {
             return Unmanaged.passUnretained(event)
         }
 
-        // If pointer is directly over BarGlide's open strip, let `GlideBarStripView.scrollWheel(with:)` handle it natively.
-        if currentlyOpen, let openBarFrame, openBarFrame.contains(location) {
-            return Unmanaged.passUnretained(event)
+        // Handle scroll events directly over BarGlide's open strip inside the CGEventTap as well:
+        // on multi-display macOS setups, WindowServer does not reliably deliver `NSEvent.scrollWheel`
+        // to a non-key `.nonactivatingPanel` sitting on an inactive secondary display.
+        if currentlyOpen, let openBarFrame, openBarFrame.insetBy(dx: -4, dy: -4).contains(location) {
+            let sample = Self.extractSample(from: event)
+            let displayID = activeGeometries.first(where: { $0.cgScreenFrame.contains(location) })?.displayID
+                ?? activeGeometries.first?.displayID
+                ?? 0
+            onScrollTrigger(
+                MenuBarScrollTriggerEvent(
+                    sample: sample,
+                    displayID: displayID,
+                    cgLocation: location
+                )
+            )
+            return nil
         }
 
         guard currentSettings.enableMenuBarScrollTrigger else {
