@@ -13,6 +13,11 @@ BarGlide solves the macOS 27 MacBook notch menu bar overflow problem without add
 - **Privacy & Performance:** 100% offline, zero network calls, zero analytics or telemetry, 0% idle CPU usage (`CADisplayLink` ticks only while animating), and zero system file modifications.
 - **License & Attribution:** Apache License 2.0 with mandatory Section 4(d) `NOTICE` attribution to **Emir Muminović** (`https://github.com/Emcooo/BarGlide`).
 
+## Download & Releases
+
+- [Latest Release](https://github.com/Emcooo/BarGlide/releases/latest): Pre-built Universal macOS 27+ app installer (`.dmg` and `.zip`) plus `SHA256SUMS.txt` ready for end users without Xcode.
+- [BarGlide-1.0.0.dmg](https://github.com/Emcooo/BarGlide/releases/latest/download/BarGlide-1.0.0.dmg): Direct drag-to-Applications disk image download for BarGlide 1.0.0.
+
 ## Documentation
 
 - [README.md](README.md): Complete overview, feature showcase, comparison with native macOS 27 overflow and traditional menu bar managers, controls table, local build instructions, architecture diagram, FAQ, and license attribution.
@@ -25,7 +30,8 @@ BarGlide solves the macOS 27 MacBook notch menu bar overflow problem without add
 - [Sources/BarGlideCore](Sources/BarGlideCore): Pure, unit-tested Swift 6 core logic (`BarLayoutCalculator`, `ScreenMenuBarGeometry`, `MenuBarItemClassifier`, `SlotMetadataMatcher`, `ScrollInputMapper`, `ScrollPhysicsEngine`, `SystemItemSymbolMapper`).
 - [Sources/BarGlide](Sources/BarGlide): Native AppKit/SwiftUI macOS 27 app (`MenuBarAXService`, `MenuBarCaptureService`, `MenuBarScrollMonitor`, `MenuBarActionExecutor`, `GlideBarPanelController`, `GlideBarStripView`, `SettingsView`).
 - [Tests/BarGlideTests](Tests/BarGlideTests): Local XCTest unit tests covering geometry, coordinate conversion, classification, Logitech/trackpad scroll mapping, physics, and settings persistence.
-- [Scripts/install-and-run.sh](Scripts/install-and-run.sh): One-command local project generation, build, unit tests, stable local Apple Development code-signing, installation to `/Applications/BarGlide.app`, and launch.
+- [Scripts/install-and-run.sh](Scripts/install-and-run.sh): One-command local project generation, build, unit tests, installation to `/Applications/BarGlide.app`, and launch for developers.
+- [Scripts/build-release-dmg.sh](Scripts/build-release-dmg.sh): Local Release packager creating clean ad-hoc signed `BarGlide-1.0.0.dmg`, `BarGlide-1.0.0-macOS.zip`, and `SHA256SUMS.txt`.
 
 ## License & Attribution
 
