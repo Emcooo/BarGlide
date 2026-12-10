@@ -186,7 +186,7 @@ final class BarGlideCoordinator {
             launchAtLoginEnabled = (SMAppService.mainApp.status == .enabled)
         } catch {
             launchAtLoginEnabled = (SMAppService.mainApp.status == .enabled)
-            launchAtLoginError = "Anmeldeobjekt konnte nicht aktualisiert werden (App ggf. nach /Applications verschieben): \(error.localizedDescription)"
+            launchAtLoginError = "Could not update Launch at Login (move BarGlide.app to /Applications if needed): \(error.localizedDescription)"
         }
     }
 

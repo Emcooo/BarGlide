@@ -10,7 +10,7 @@ struct SettingsView: View {
         TabView(selection: $coordinator.selectedSettingsTab) {
             GeneralSettingsTab(coordinator: coordinator)
                 .tabItem {
-                    Label("Allgemein", systemImage: "slider.horizontal.3")
+                    Label("General", systemImage: "slider.horizontal.3")
                 }
                 .tag(SettingsTab.general)
 
@@ -22,7 +22,7 @@ struct SettingsView: View {
 
             PermissionsTab(coordinator: coordinator)
                 .tabItem {
-                    Label("Berechtigungen", systemImage: "lock.shield")
+                    Label("Permissions", systemImage: "lock.shield")
                 }
                 .tag(SettingsTab.permissions)
         }
@@ -31,47 +31,47 @@ struct SettingsView: View {
     }
 }
 
-// MARK: - Tab 1: Allgemein
+// MARK: - Tab 1: General
 
 private struct GeneralSettingsTab: View {
     @Bindable var coordinator: BarGlideCoordinator
 
     var body: some View {
         Form {
-            Section("Menüleisten-Steuerung (links neben der Notch)") {
+            Section("Menu Bar Controls (Left of Notch)") {
                 Toggle(
-                    "Freien Platz links neben der Notch dauerhaft für weitere Icons nutzen",
+                    "Continuously use free space left of the notch for overflow icons",
                     isOn: $coordinator.settings.alwaysShowInFreeLeftSpace
                 )
 
                 Toggle(
-                    "An Apples nativen Überlauf-Pfeil («) andocken",
+                    "Attach to Apple's native overflow button («)",
                     isOn: $coordinator.settings.attachToNativeOverflow
                 )
 
                 Toggle(
-                    "Direktes Scrollen im Menüleisten-Bereich",
+                    "Direct scrolling in the menu bar area",
                     isOn: $coordinator.settings.enableMenuBarScrollTrigger
                 )
 
                 Toggle(
-                    "Mit gedrückter Maustaste links/rechts verschieben",
+                    "Click and drag horizontally to pan icons",
                     isOn: $coordinator.settings.enableClickAndDragPanning
                 )
 
                 Toggle(
-                    "Mausrad (hoch/runter) horizontal verschieben",
+                    "Map vertical mouse wheel (up/down) to horizontal glide",
                     isOn: $coordinator.settings.mapVerticalWheelToHorizontal
                 )
 
                 Toggle(
-                    "Mausrad-Richtung umkehren",
+                    "Invert mouse wheel scroll direction",
                     isOn: $coordinator.settings.invertMouseWheelDirection
                 )
                 .disabled(!coordinator.settings.mapVerticalWheelToHorizontal)
 
                 HStack {
-                    Text("Scroll-Geschwindigkeit")
+                    Text("Scroll Speed")
                     Slider(
                         value: $coordinator.settings.scrollSensitivity,
                         in: 0.5...2.2,
@@ -84,38 +84,38 @@ private struct GeneralSettingsTab: View {
                 }
 
                 HStack {
-                    Text("Menüleisten-Monitor (CGEventTap)")
+                    Text("Menu Bar Monitor (CGEventTap)")
                     Spacer()
                     ScrollMonitorStatusBadge(status: coordinator.scrollMonitorStatus)
                 }
             }
 
-            Section("Darstellung") {
+            Section("Appearance") {
                 Picker("Position", selection: $coordinator.settings.barPlacement) {
                     ForEach(BarPlacement.allCases, id: \.self) { placement in
                         Text(placement.localizedTitle).tag(placement)
                     }
                 }
 
-                Picker("Angezeigte Icons", selection: $coordinator.settings.filterMode) {
+                Picker("Displayed Icons", selection: $coordinator.settings.filterMode) {
                     ForEach(BarFilterMode.allCases, id: \.self) { mode in
                         Text(mode.localizedTitle).tag(mode)
                     }
                 }
 
-                Toggle("Leiste nach Icon-Klick automatisch schließen", isOn: $coordinator.settings.autoCloseAfterClick)
-                Toggle("App-Namen beim Überfahren anzeigen", isOn: $coordinator.settings.showHoverTooltips)
-                Toggle("Dezenten Scroll-Indikator anzeigen", isOn: $coordinator.settings.showScrollIndicator)
-                Toggle("Eigenes BarGlide-Icon in der Menüleiste anzeigen", isOn: $coordinator.settings.showMenuBarStatusIcon)
+                Toggle("Automatically close strip after clicking an icon", isOn: $coordinator.settings.autoCloseAfterClick)
+                Toggle("Show app name tooltip on hover", isOn: $coordinator.settings.showHoverTooltips)
+                Toggle("Show subtle scroll indicator", isOn: $coordinator.settings.showScrollIndicator)
+                Toggle("Show BarGlide icon in the menu bar", isOn: $coordinator.settings.showMenuBarStatusIcon)
 
-                Text("Ohne eigenes Icon öffnest du diese Einstellungen jederzeit durch erneutes Starten von BarGlide (z. B. über Spotlight) oder per Rechtsklick auf die Scroll-Leiste.")
+                Text("Without its own menu bar icon, you can open Settings anytime by launching BarGlide again (e.g. via Spotlight) or right-clicking the scrollable strip.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
             Section("System") {
                 Toggle(
-                    "BarGlide bei Anmeldung starten",
+                    "Launch BarGlide at login",
                     isOn: Binding(
                         get: { coordinator.launchAtLoginEnabled },
                         set: { coordinator.setLaunchAtLogin($0) }
@@ -129,7 +129,7 @@ private struct GeneralSettingsTab: View {
                 }
             }
 
-            Section("Über BarGlide") {
+            Section("About BarGlide") {
                 HStack(spacing: 12) {
                     if let icon = NSApp.applicationIconImage {
                         Image(nsImage: icon)
@@ -140,7 +140,7 @@ private struct GeneralSettingsTab: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("BarGlide \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0")")
                             .font(.subheadline.weight(.semibold))
-                        Text("Entwickelt von Emir Muminović · Apache License 2.0")
+                        Text("Created by Emir Muminović · Apache License 2.0")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -163,19 +163,19 @@ private struct ScrollMonitorStatusBadge: View {
     var body: some View {
         switch status {
         case .active:
-            Label("Aktiv", systemImage: "checkmark.circle.fill")
+            Label("Active", systemImage: "checkmark.circle.fill")
                 .foregroundStyle(.green)
                 .font(.caption.weight(.medium))
         case .inactive:
-            Label("Aus", systemImage: "pause.circle")
+            Label("Off", systemImage: "pause.circle")
                 .foregroundStyle(.secondary)
                 .font(.caption)
         case .missingPermission:
-            Label("Bedienungshilfen fehlen", systemImage: "exclamationmark.triangle.fill")
+            Label("Accessibility Needed", systemImage: "exclamationmark.triangle.fill")
                 .foregroundStyle(.orange)
                 .font(.caption.weight(.medium))
         case .failedToCreateTap:
-            Label("EventTap fehlgeschlagen", systemImage: "xmark.octagon.fill")
+            Label("EventTap Failed", systemImage: "xmark.octagon.fill")
                 .foregroundStyle(.red)
                 .font(.caption.weight(.medium))
         }
@@ -191,14 +191,14 @@ private struct IconsAndNotchTab: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Erkannte Menüleisten-Icons")
+                    Text("Detected Menu Bar Icons")
                         .font(.headline)
-                    Text("Rechts von der Notch bleiben deine wichtigsten Icons sichtbar; alle übrigen erscheinen links neben der Notch zum Scrollen und Verschieben.")
+                    Text("Your priority icons stay visible right of the notch; all hidden and overflow icons glide smoothly on the left.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button(coordinator.diagnosticCopiedFeedback ? "Kopiert ✓" : "Diagnose kopieren") {
+                Button(coordinator.diagnosticCopiedFeedback ? "Copied ✓" : "Copy Diagnostics") {
                     coordinator.copyDiagnosticReportToPasteboard()
                 }
                 .controlSize(.small)
@@ -211,7 +211,7 @@ private struct IconsAndNotchTab: View {
                         ProgressView()
                             .controlSize(.small)
                     } else {
-                        Label("Aktualisieren", systemImage: "arrow.clockwise")
+                        Label("Refresh", systemImage: "arrow.clockwise")
                     }
                 }
                 .disabled(coordinator.isRefreshing || !coordinator.permissions.hasAccessibilityPermission)
@@ -221,15 +221,15 @@ private struct IconsAndNotchTab: View {
 
             if !coordinator.permissions.hasAccessibilityPermission {
                 ContentUnavailableView(
-                    "Bedienungshilfen nicht freigegeben",
+                    "Accessibility Not Granted",
                     systemImage: "hand.raised.slash",
-                    description: Text("Bitte erlaube BarGlide im Tab „Berechtigungen“, um Status-Icons aus MenuBarAgent auszulesen.")
+                    description: Text("Allow BarGlide in the Permissions tab to read status icons from MenuBarAgent.")
                 )
             } else if let snapshot = coordinator.latestSnapshot {
                 List {
-                    Section("Links neben der Notch / Überlauf (\(snapshot.scrollableItems.count))") {
+                    Section("Left of Notch / Overflow (\(snapshot.scrollableItems.count))") {
                         if snapshot.scrollableItems.isEmpty {
-                            Text("Aktuell sind keine Icons im Überlauf auf diesem Bildschirm.")
+                            Text("No icons are currently overflowed on this display.")
                                 .foregroundStyle(.secondary)
                                 .font(.caption)
                         } else {
@@ -243,9 +243,9 @@ private struct IconsAndNotchTab: View {
                         }
                     }
 
-                    Section("Rechts von der Notch sichtbar (\(snapshot.visibleRightOfNotchItems.count))") {
+                    Section("Visible Right of Notch (\(snapshot.visibleRightOfNotchItems.count))") {
                         if snapshot.visibleRightOfNotchItems.isEmpty {
-                            Text("Keine sichtbaren Icons erkannt.")
+                            Text("No visible icons detected.")
                                 .foregroundStyle(.secondary)
                                 .font(.caption)
                         } else {
@@ -263,9 +263,9 @@ private struct IconsAndNotchTab: View {
                 .clipShape(RoundedRectangle(cornerRadius: 8))
             } else {
                 ContentUnavailableView(
-                    "Noch kein Scan durchgeführt",
+                    "No Scan Yet",
                     systemImage: "menubar.rectangle",
-                    description: Text("Klicke auf „Aktualisieren“, um die Menüleiste auszulesen.")
+                    description: Text("Click Refresh to inspect your macOS menu bar.")
                 )
             }
         }
@@ -280,20 +280,20 @@ private struct IconsAndNotchTab: View {
                     Text(geometry.localizedName)
                         .font(.caption.weight(.medium))
                     if geometry.hasNotch {
-                        Text("Notch erkannt")
+                        Text("Notch Detected")
                             .font(.caption2.weight(.semibold))
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
                             .background(.blue.opacity(0.14), in: Capsule())
                     } else {
-                        Text("Extern / Ohne Notch")
+                        Text("External / No Notch")
                             .font(.caption2.weight(.semibold))
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
                             .background(.secondary.opacity(0.14), in: Capsule())
                     }
                     Spacer()
-                    Text("Leiste: \(Int(geometry.menuBarHeight)) pt · Rechts: \(Int(geometry.cgRightOfNotchRect.width)) pt")
+                    Text("Bar: \(Int(geometry.menuBarHeight)) pt · Right: \(Int(geometry.cgRightOfNotchRect.width)) pt")
                         .font(.caption2)
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
@@ -331,7 +331,7 @@ private struct IconInventoryRow: View {
 
             Spacer()
 
-            Button("Öffnen") {
+            Button("Open") {
                 onTrigger()
             }
             .buttonStyle(.borderless)
@@ -344,13 +344,13 @@ private struct IconInventoryRow: View {
                     .foregroundStyle(item.isPinnedRightOfNotch ? .blue : .secondary)
             }
             .buttonStyle(.borderless)
-            .help(item.isPinnedRightOfNotch ? "Markierung entfernen" : "Als wichtig markieren")
+            .help(item.isPinnedRightOfNotch ? "Unpin priority mark" : "Pin as priority icon")
         }
         .padding(.vertical, 2)
     }
 }
 
-// MARK: - Tab 3: Berechtigungen
+// MARK: - Tab 3: Permissions
 
 private struct PermissionsTab: View {
     @Bindable var coordinator: BarGlideCoordinator
@@ -358,27 +358,27 @@ private struct PermissionsTab: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Text("macOS-27-Berechtigungen")
+                Text("macOS 27 Permissions")
                     .font(.headline)
 
-                Text("BarGlide arbeitet vollständig lokal auf deinem Mac und sendet keinerlei Daten ins Netzwerk.")
+                Text("BarGlide runs 100% locally on your Mac and never sends any data over the network.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
                 PermissionCard(
-                    title: "Bedienungshilfen (Erforderlich)",
-                    subtitle: "Ermöglicht das Auslesen von com.apple.MenuBarAgent, das Andocken an den Überlauf-Pfeil («), das Scrollen im Menüleisten-Bereich (CGEventTap) und das Öffnen angeklickter App-Menüs via AXPress.",
+                    title: "Accessibility (Required)",
+                    subtitle: "Allows BarGlide to read status icons from com.apple.MenuBarAgent, attach to the native overflow button («), detect scroll gestures in the menu bar (CGEventTap), and open clicked app menus.",
                     isGranted: coordinator.permissions.hasAccessibilityPermission,
-                    primaryButtonTitle: "Anfragen",
+                    primaryButtonTitle: "Request",
                     onPrimaryAction: { coordinator.permissions.requestAccessibilityPermission() },
                     onOpenSystemSettings: { coordinator.permissions.openAccessibilitySettings() }
                 )
 
                 PermissionCard(
-                    title: "Bildschirmaufnahme (Empfohlen für Live-Icons & nahtlosen Hintergrund)",
-                    subtitle: "Erlaubt ScreenCaptureKit, Retina-Ausschnitte der Menüleisten-Icons sowie die exakte Hintergrundfarbe der Menüleiste zu erfassen. Ohne diese Freigabe nutzt BarGlide automatisch App-Icons und SF Symbols.",
+                    title: "Screen Recording (Recommended for Live 1:1 Icons & Seamless Backdrop)",
+                    subtitle: "Allows ScreenCaptureKit to capture crisp 1:1 Retina menu bar glyphs and the exact wallpaper behind your menu bar. Without it, BarGlide automatically falls back to app icons and SF Symbols.",
                     isGranted: coordinator.permissions.hasScreenRecordingPermission,
-                    primaryButtonTitle: "Anfragen",
+                    primaryButtonTitle: "Request",
                     onPrimaryAction: { coordinator.permissions.requestScreenRecordingPermission() },
                     onOpenSystemSettings: { coordinator.permissions.openScreenRecordingSettings() }
                 )
@@ -387,10 +387,10 @@ private struct PermissionsTab: View {
                     HStack(spacing: 10) {
                         Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
                             .foregroundStyle(.blue)
-                        Text("Nach dem Aktivieren der Bildschirmaufnahme ist häufig ein kurzer Neustart von BarGlide erforderlich.")
+                        Text("After enabling Screen Recording, a quick relaunch of BarGlide is usually required.")
                             .font(.caption)
                         Spacer()
-                        Button("Neu starten") {
+                        Button("Relaunch") {
                             coordinator.permissions.relaunchApplication()
                         }
                         .controlSize(.small)
@@ -403,7 +403,7 @@ private struct PermissionsTab: View {
                     HStack(spacing: 8) {
                         Image(systemName: "info.circle.fill")
                             .foregroundStyle(.orange)
-                        Text("Hinweis: com.apple.MenuBarAgent wurde aktuell nicht gefunden. BarGlide ist für macOS 27 ausgelegt.")
+                        Text("Note: com.apple.MenuBarAgent was not detected. BarGlide is designed for macOS 27 or later.")
                             .font(.caption)
                     }
                     .padding(10)
@@ -412,7 +412,7 @@ private struct PermissionsTab: View {
 
                 HStack {
                     Spacer()
-                    Button("Status prüfen") {
+                    Button("Check Status") {
                         coordinator.permissions.refreshStatus()
                     }
                 }
@@ -437,11 +437,11 @@ private struct PermissionCard: View {
                     .font(.subheadline.weight(.semibold))
                 Spacer()
                 if isGranted {
-                    Label("Erteilt", systemImage: "checkmark.circle.fill")
+                    Label("Granted", systemImage: "checkmark.circle.fill")
                         .foregroundStyle(.green)
                         .font(.caption.weight(.semibold))
                 } else {
-                    Label("Ausstehend", systemImage: "exclamationmark.circle.fill")
+                    Label("Required", systemImage: "exclamationmark.circle.fill")
                         .foregroundStyle(.orange)
                         .font(.caption.weight(.semibold))
                 }
@@ -461,7 +461,7 @@ private struct PermissionCard: View {
                     .controlSize(.small)
                 }
 
-                Button("Systemeinstellungen öffnen") {
+                Button("Open System Settings") {
                     onOpenSystemSettings()
                 }
                 .controlSize(.small)

@@ -470,26 +470,26 @@ final class GlideBarStripView: NSView {
             menu.addItem(titleItem)
             menu.addItem(.separator())
 
-            let openItem = NSMenuItem(title: "Menü öffnen", action: #selector(contextOpenPrimary(_:)), keyEquivalent: "")
+            let openItem = NSMenuItem(title: "Open Menu", action: #selector(contextOpenPrimary(_:)), keyEquivalent: "")
             openItem.target = self
             openItem.representedObject = tile.classified
             menu.addItem(openItem)
 
-            let secondaryItem = NSMenuItem(title: "Sekundärmenü öffnen (Rechtsklick)", action: #selector(contextOpenSecondary(_:)), keyEquivalent: "")
+            let secondaryItem = NSMenuItem(title: "Open Secondary Menu (Right-Click)", action: #selector(contextOpenSecondary(_:)), keyEquivalent: "")
             secondaryItem.target = self
             secondaryItem.representedObject = tile.classified
             menu.addItem(secondaryItem)
 
             let pinTitle = tile.isPinned
-                ? "Markierung (rechts von der Notch) entfernen"
-                : "Als wichtig markieren"
+                ? "Unpin from Right of Notch"
+                : "Pin as Priority Icon"
             let pinItem = NSMenuItem(title: pinTitle, action: #selector(contextTogglePin(_:)), keyEquivalent: "")
             pinItem.target = self
             pinItem.representedObject = tile.classified
             menu.addItem(pinItem)
 
             if !tile.classified.item.isSystemItem && tile.classified.item.ownerPID > 0 {
-                let activateItem = NSMenuItem(title: "App in den Vordergrund", action: #selector(contextActivateApp(_:)), keyEquivalent: "")
+                let activateItem = NSMenuItem(title: "Bring App to Front", action: #selector(contextActivateApp(_:)), keyEquivalent: "")
                 activateItem.target = self
                 activateItem.representedObject = tile.classified.item
                 menu.addItem(activateItem)
@@ -498,11 +498,11 @@ final class GlideBarStripView: NSView {
             menu.addItem(.separator())
         }
 
-        let settingsItem = NSMenuItem(title: "BarGlide Einstellungen …", action: #selector(contextOpenSettings), keyEquivalent: "")
+        let settingsItem = NSMenuItem(title: "BarGlide Settings…", action: #selector(contextOpenSettings), keyEquivalent: "")
         settingsItem.target = self
         menu.addItem(settingsItem)
 
-        let quitItem = NSMenuItem(title: "BarGlide beenden", action: #selector(contextQuitApp), keyEquivalent: "")
+        let quitItem = NSMenuItem(title: "Quit BarGlide", action: #selector(contextQuitApp), keyEquivalent: "")
         quitItem.target = self
         menu.addItem(quitItem)
 
@@ -709,17 +709,17 @@ final class GlideBarStripView: NSView {
         case .missingAccessibility:
             drawInlineStatus(
                 symbol: "hand.raised.fill",
-                message: "Bedienungshilfen erforderlich",
-                buttonTitle: "Freigeben …"
+                message: "Accessibility Permission Required",
+                buttonTitle: "Grant…"
             )
         case .empty(let visibleCount):
             let message = visibleCount > 0
-                ? "Alle \(visibleCount) Icons sind rechts sichtbar"
-                : "Keine verborgenen Icons"
+                ? "All \(visibleCount) icons are visible on the right"
+                : "No hidden icons"
             drawInlineStatus(
                 symbol: "checkmark.circle",
                 message: message,
-                buttonTitle: "Alle anzeigen"
+                buttonTitle: "Show All"
             )
         case .items:
             drawItemsStrip()

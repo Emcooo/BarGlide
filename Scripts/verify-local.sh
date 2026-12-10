@@ -23,4 +23,4 @@ xcodebuild \
   -destination "platform=macOS" \
   test
 
-echo "==> Alle lokalen Prüfungen für BarGlide erfolgreich abgeschlossen."
+echo "==> All local checks for BarGlide completed successfully."

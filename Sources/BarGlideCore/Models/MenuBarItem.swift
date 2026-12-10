@@ -125,7 +125,7 @@ public struct DiscoveredMenuBarItem: Hashable, Sendable {
                 return value
             }
         }
-        return ownerName.isEmpty ? "Menüleisten-Icon" : ownerName
+        return ownerName.isEmpty ? "Menu Bar Item" : ownerName
     }
 
     /// Preferred key matching `com.apple.MenuBarAgent` / `com.apple.MenuBar` `TrailingItemPreferredPositions`.
