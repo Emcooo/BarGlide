@@ -136,7 +136,7 @@ final class MenuBarAXService: Sendable {
                     maxTitleX = frame.maxX
                 }
             }
-            return maxTitleX.map { $0 + 8 }
+            return maxTitleX.map { $0 + 12 }
         }.value
     }
 

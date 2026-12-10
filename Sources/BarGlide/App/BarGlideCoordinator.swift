@@ -283,6 +283,7 @@ final class BarGlideCoordinator {
         if captureLiveIcons && permissions.hasScreenRecordingPermission {
             let request = IconCaptureRequest(
                 displayCGFrame: geometry.cgScreenFrame,
+                menuBarCGFrame: geometry.cgMenuBarRect,
                 stripCGFrame: stripCGFrame,
                 backingScaleFactor: geometry.backingScaleFactor,
                 items: snapshot.allItems
@@ -344,8 +345,16 @@ final class BarGlideCoordinator {
             leadingReservedWidth: lastLeadingReservedWidth
         )
         let hasMatchingBackdrop = cachedBackdrop?.matches(stripCGFrame: expectedStripFrame) == true
+        let hasLiveCapturesForSnapshot: Bool = {
+            guard let snapshot = latestSnapshot else { return false }
+            let capturableBarItems = snapshot.itemsForBar(filterMode: settings.filterMode).filter { $0.isCapturableOnBar }
+            guard !capturableBarItems.isEmpty else { return true }
+            return capturableBarItems.contains { cachedIcons[$0.id] != nil }
+        }()
         let canPresentImmediately = (latestSnapshot?.displayID == targetGeometry.displayID)
-            && (!permissions.hasScreenRecordingPermission || hasMatchingBackdrop || settings.barPlacement == .belowMenuBar)
+            && (!permissions.hasScreenRecordingPermission
+                || (hasMatchingBackdrop && hasLiveCapturesForSnapshot)
+                || settings.barPlacement == .belowMenuBar)
 
         if canPresentImmediately, let snapshot = latestSnapshot {
             let barItems = snapshot.itemsForBar(filterMode: settings.filterMode)

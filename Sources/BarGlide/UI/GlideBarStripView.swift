@@ -16,12 +16,12 @@ struct GlideBarTileModel {
     var displayName: String { classified.item.displayName }
     var isPinned: Bool { classified.isPinnedRightOfNotch }
 
-    /// Native horizontal width of this tile in points (preserves true macOS menu bar icon widths like `40W 75°`, `↑ 37`, `DE`).
+    /// Native horizontal width of this tile in points (preserves true macOS menu bar icon widths like `41W 73°`, `↑ 37`, `DE`).
     var naturalTileWidth: CGFloat {
         if isLiveCapture && image.size.width >= 10 {
-            return min(180, max(24, ceil(image.size.width)))
+            return min(180, max(18, ceil(image.size.width)))
         }
-        return 28
+        return 30
     }
 }
 
@@ -34,10 +34,8 @@ enum GlideBarContentState {
 
     static func totalContentWidth(for tiles: [GlideBarTileModel], metrics: BarLayoutMetrics = .default) -> CGFloat {
         guard !tiles.isEmpty else { return metrics.emptyStateWidth }
-        let tileSpacing: CGFloat = 2
         let tilesSum = tiles.reduce(CGFloat(0)) { $0 + $1.naturalTileWidth }
-        let gaps = CGFloat(max(0, tiles.count - 1)) * tileSpacing
-        return tilesSum + gaps + metrics.horizontalPadding * 2
+        return tilesSum + metrics.horizontalPadding * 2
     }
 }
 
@@ -78,7 +76,7 @@ final class GlideBarStripView: NSView {
     var onRequestDismiss: (() -> Void)?
 
     private let metrics: BarLayoutMetrics
-    private let inlineTileSpacing: CGFloat = 2
+    private let inlineTileSpacing: CGFloat = 0
     private var settings: BarGlideSettings = BarGlideSettings()
     private var contentState: GlideBarContentState = .empty(totalVisibleCount: 0)
     private var tiles: [GlideBarTileModel] = []
