@@ -1,0 +1,37 @@
+cff-version: 1.2.0
+title: "BarGlide"
+message: "If you use, reference, modify, or redistribute BarGlide, please preserve attribution to the original author in accordance with the Apache License 2.0 and NOTICE file."
+type: software
+authors:
+  - family-names: "Muminović"
+    given-names: "Emir"
+    alias: "Emcooo"
+repository-code: "https://github.com/Emcooo/BarGlide"
+url: "https://github.com/Emcooo/BarGlide"
+license: Apache-2.0
+version: "1.0.0"
+date-released: "2026-12-10"
+abstract: >-
+  BarGlide is an open-source, 100% local native macOS 27+ menu bar utility
+  built in Swift 6 that makes hidden and overflowed MenuBarAgent status icons
+  smoothly scrollable inline to the left of the MacBook notch at 120 Hz via
+  mouse wheel, Logitech MX Master horizontal thumb wheel (Logi Options+),
+  trackpad swipe, or click-and-drag, while keeping the native Apple menu bar
+  clean when idle and anchoring clicked menus directly beneath the clicked icon.
+keywords:
+  - macos
+  - macos-27
+  - menu-bar
+  - menubar-manager
+  - macbook-notch
+  - menubaragent
+  - swift
+  - swift-6
+  - appkit
+  - swiftui
+  - screencapturekit
+  - logitech-mx-master
+  - trackpad
+  - mouse-wheel
+  - local-first
+  - open-source

@@ -12,9 +12,9 @@ public enum BarPlacement: String, Codable, CaseIterable, Hashable, Sendable {
     public var localizedTitle: String {
         switch self {
         case .leftOfNotch:
-            return "Inline in der Menüleiste (links neben der Notch)"
+            return "Inline in Menu Bar (Left of Notch)"
         case .belowMenuBar:
-            return "Unter der Menüleiste (schwebend)"
+            return "Floating Below Menu Bar"
         }
     }
 }
@@ -29,9 +29,9 @@ public enum BarFilterMode: String, Codable, CaseIterable, Hashable, Sendable {
     public var localizedTitle: String {
         switch self {
         case .hiddenAndOverflowOnly:
-            return "Nur ausgeblendete & linke Icons"
+            return "Hidden & Left-Side Icons Only"
         case .allItems:
-            return "Alle Menüleisten-Icons"
+            return "All Menu Bar Icons"
         }
     }
 }

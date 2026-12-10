@@ -1359,7 +1359,7 @@ final class MenuBarAXService: Sendable {
     /// Produces a compact diagnostic summary for troubleshooting macOS 27 `MenuBarAgent` scans.
     static func buildDiagnosticSummary(snapshot: DisplayMenuBarSnapshot?) -> String {
         guard let snapshot else {
-            return "BarGlide Diagnose: Noch kein Snapshot vorhanden."
+            return "BarGlide Diagnostics: No snapshot captured yet."
         }
         var lines: [String] = []
         lines.append("Display: \(snapshot.geometry.localizedName) (Notch: \(snapshot.geometry.hasNotch), BarHeight: \(Int(snapshot.geometry.menuBarHeight))pt)")

@@ -49,8 +49,8 @@ final class StatusBarItemController: NSObject {
         button.target = self
         button.action = #selector(handleStatusButtonClick(_:))
         button.sendAction(on: [.leftMouseUp, .rightMouseUp])
-        button.toolTip = "BarGlide – Klick zum Öffnen, Rechtsklick für Optionen"
-        button.setAccessibilityLabel("BarGlide Menüleisten-Erweiterung")
+        button.toolTip = "BarGlide — Click to toggle, Right-click for options"
+        button.setAccessibilityLabel("BarGlide Menu Bar Extension")
         renderChevron(angleDegrees: 0)
     }
 
@@ -117,7 +117,7 @@ final class StatusBarItemController: NSObject {
         let menu = NSMenu(title: "BarGlide")
 
         let toggleItem = NSMenuItem(
-            title: "Scroll-Leiste ein-/ausblenden",
+            title: "Toggle Scrollable Bar",
             action: #selector(menuToggleBar),
             keyEquivalent: ""
         )
@@ -125,7 +125,7 @@ final class StatusBarItemController: NSObject {
         menu.addItem(toggleItem)
 
         let filterItem = NSMenuItem(
-            title: "Alle Menüleisten-Icons anzeigen",
+            title: "Show All Menu Bar Icons",
             action: #selector(menuToggleFilterMode),
             keyEquivalent: ""
         )
@@ -134,7 +134,7 @@ final class StatusBarItemController: NSObject {
         menu.addItem(filterItem)
 
         let refreshItem = NSMenuItem(
-            title: "Icons jetzt aktualisieren",
+            title: "Refresh Icons Now",
             action: #selector(menuRefreshIcons),
             keyEquivalent: "r"
         )
@@ -144,7 +144,7 @@ final class StatusBarItemController: NSObject {
         menu.addItem(.separator())
 
         let settingsItem = NSMenuItem(
-            title: "Einstellungen & Berechtigungen …",
+            title: "Settings & Permissions…",
             action: #selector(menuOpenSettings),
             keyEquivalent: ","
         )
@@ -154,7 +154,7 @@ final class StatusBarItemController: NSObject {
         menu.addItem(.separator())
 
         let quitItem = NSMenuItem(
-            title: "BarGlide beenden",
+            title: "Quit BarGlide",
             action: #selector(menuQuit),
             keyEquivalent: "q"
         )
