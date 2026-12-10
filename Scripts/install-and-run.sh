@@ -24,16 +24,13 @@ fi
 rm -rf "/Applications/BarGlide.app"
 cp -R "$BUILT_APP" "/Applications/BarGlide.app"
 
-# Sign with a stable local Apple Development identity if available so macOS TCC
-# grants (Accessibility & Screen Recording) persist across rebuilds instead of resetting per ad-hoc hash.
+# Sign with a stable personal Apple Development identity if explicitly provided via
+# BARGLIDE_SIGN_IDENTITY or matching the project owner's personal team, so macOS TCC
+# grants persist across rebuilds without ever auto-selecting unrelated org certificates.
 SIGN_HASH="${BARGLIDE_SIGN_IDENTITY:-}"
 if [[ -z "$SIGN_HASH" ]]; then
   SIGN_HASH="$(security find-identity -v -p codesigning 2>/dev/null \
     | awk 'tolower($0) ~ /apple development:.*emcooo/ {print $2; exit}')"
-fi
-if [[ -z "$SIGN_HASH" ]]; then
-  SIGN_HASH="$(security find-identity -v -p codesigning 2>/dev/null \
-    | awk 'tolower($0) ~ /apple development:/ {print $2; exit}')"
 fi
 if [[ -n "$SIGN_HASH" ]]; then
   echo "==> Signing /Applications/BarGlide.app with local Apple Development identity"

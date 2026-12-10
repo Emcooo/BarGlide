@@ -15,6 +15,15 @@
     <img src="https://img.shields.io/badge/License-Apache--2.0-10b981?style=for-the-badge" alt="Apache-2.0 License" />
     <img src="https://img.shields.io/badge/Privacy-100%25%20Local-1e293b?style=for-the-badge" alt="100% Local Offline" />
   </p>
+
+  <p>
+    <a href="https://github.com/Emcooo/BarGlide/releases/latest/download/BarGlide-1.0.0.dmg">
+      <img src="https://img.shields.io/badge/Download_BarGlide_v1.0.0_(.dmg)-0284c7?style=for-the-badge&logo=apple&logoColor=white" alt="Download BarGlide v1.0.0 (.dmg) for macOS" />
+    </a>
+  </p>
+  <p>
+    <sub>Direct installer for macOS 27+ (Universal Apple Silicon & Intel) · <a href="https://github.com/Emcooo/BarGlide/releases/latest">All Releases, .zip &amp; Checksums</a></sub>
+  </p>
 </div>
 
 > **Summary:** **BarGlide** is a free, open-source, 100% local native macOS 27+ menu bar manager built with Swift 6, AppKit, SwiftUI, and `ScreenCaptureKit` (Apache License 2.0, created by Emir Muminović). It turns overflowing and notch-hidden `com.apple.MenuBarAgent` status icons into a seamless horizontal scrolling strip directly inside the menu bar left of the MacBook notch — supporting standard mouse wheels, Logitech MX Master thumb wheels (`Logi Options+`), two-finger trackpad swipes, and click-and-drag — while keeping the scroll position open on click and anchoring app menus directly beneath the clicked icon.
@@ -86,7 +95,17 @@ BarGlide bridges both displays automatically:
 
 ---
 
-## Quick Start & Local Installation
+## Download & Installation
+
+### Option 1 — Download the Ready-to-Use App (Recommended)
+
+No Xcode or developer tools required:
+
+1. Download **[`BarGlide-1.0.0.dmg`](https://github.com/Emcooo/BarGlide/releases/latest/download/BarGlide-1.0.0.dmg)** (or the `.zip` archive from [GitHub Releases](https://github.com/Emcooo/BarGlide/releases/latest)), open the disk image, and drag **BarGlide** into your **Applications** folder.
+2. **First launch on macOS:** Because BarGlide is distributed as a free community open-source build without paid Apple notarization, macOS will ask for a one-time confirmation the first time you open it. Open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway** (or run `xattr -dr com.apple.quarantine /Applications/BarGlide.app` once in Terminal). Every launch after that opens normally.
+3. Grant **Accessibility** (required) and **Screen Recording** (recommended for live 1:1 Retina icons and the native wallpaper backdrop) when prompted.
+
+### Option 2 — Build from Source (Developers)
 
 **Requirements:** macOS 27.0+, Xcode 27+, and [`xcodegen`](https://github.com/yonaskolb/XcodeGen).
 
@@ -94,13 +113,13 @@ BarGlide bridges both displays automatically:
 brew install xcodegen
 git clone https://github.com/Emcooo/BarGlide.git
 cd BarGlide
-chmod +x Scripts/verify-local.sh Scripts/install-and-run.sh
+chmod +x Scripts/verify-local.sh Scripts/install-and-run.sh Scripts/build-release-dmg.sh
 
-# Generate Xcode project, build, run unit tests, sign locally, install to /Applications & launch
+# Build, run unit tests, install to /Applications/BarGlide.app & launch
 ./Scripts/install-and-run.sh
 ```
 
-> **Build & run unit tests only (without installing):** `./Scripts/verify-local.sh`
+> **Other local commands:** `./Scripts/verify-local.sh` (build & unit tests only) · `./Scripts/build-release-dmg.sh` (build distributable `.dmg`, `.zip`, and `SHA256SUMS.txt` into `dist/`).
 
 ### Local macOS Permissions (100% Private & Offline)
 
@@ -109,7 +128,7 @@ BarGlide runs **100% locally on your Mac** with zero network requests, zero anal
 1. **Accessibility (Required):** Reads status icons from `com.apple.MenuBarAgent`, monitors scroll gestures in the top menu bar (`CGEventTap`), and opens clicked app menus.
 2. **Screen Recording (Recommended):** Uses `ScreenCaptureKit` to render true 1:1 Retina menu bar glyphs and the exact wallpaper strip behind your menu bar. Without it, BarGlide automatically falls back to crisp app icons and SF Symbols.
 
-> **Code Signing Tip:** `Scripts/install-and-run.sh` automatically signs `/Applications/BarGlide.app` with an available local *Apple Development* certificate so macOS preserves your *Accessibility* and *Screen Recording* grants across rebuilds.
+> **Developer Code Signing Tip:** `Scripts/install-and-run.sh` supports an optional local `BARGLIDE_SIGN_IDENTITY` certificate so macOS preserves your *Accessibility* and *Screen Recording* grants across local rebuilds.
 
 ---
 
@@ -135,6 +154,9 @@ flowchart LR
 ---
 
 ## Frequently Asked Questions
+
+### Do I need Xcode to install and run BarGlide?
+No. End users can download the ready-to-use **[`BarGlide-1.0.0.dmg`](https://github.com/Emcooo/BarGlide/releases/latest/download/BarGlide-1.0.0.dmg)** directly from GitHub Releases, drag BarGlide into **Applications**, confirm the one-time open prompt in **System Settings → Privacy & Security**, and start using it right away.
 
 ### Does BarGlide work on macOS 27 with `com.apple.MenuBarAgent`?
 Yes. BarGlide was built specifically from the ground up for macOS 27's `com.apple.MenuBarAgent` architecture, reading live slots, detecting native `«` / `»` overflow states, and capturing true 1:1 Retina glyphs via `ScreenCaptureKit`.
