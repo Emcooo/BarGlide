@@ -83,6 +83,44 @@ final class MenuBarActionExecutor: Sendable {
             }
         }
 
+        let donorFrame = freshMatch?.donorOnScreenCGFrame ?? classifiedItem.item.donorOnScreenCGFrame
+        let isCulledFromTargetDisplay = (donorFrame != nil) || ((classifiedItem.item.agentSlotIndex ?? 0) < 0)
+
+        // 2b. For items culled from this narrow display by MenuBarAgent (supplemented from a wider sibling display):
+        //     try the app's own `AXExtrasMenuBar`, then click its live on-row frame on the sibling display
+        //     (skipping pointless `«` expansion on the narrow display where MenuBarAgent omitted it).
+        if isCulledFromTargetDisplay {
+            let pidOccurrence = occurrenceIndexWithinPID(for: classifiedItem.item, in: freshScan.rawItems)
+            if let appExtrasHandle = await axService.findAppExtrasActionableElement(
+                ownerPID: classifiedItem.item.ownerPID,
+                axIdentifier: classifiedItem.item.axIdentifier,
+                occurrenceInPID: pidOccurrence
+            ) {
+                if performAXAction(appExtrasHandle.raw, action: AXConst.pressAction as CFString) {
+                    return .openedViaAXPress
+                }
+                if performAXAction(appExtrasHandle.raw, action: AXConst.showMenuAction as CFString) {
+                    return .openedViaAXShowMenu
+                }
+            }
+            if let donorFrame, donorFrame.width >= 4, donorFrame.height >= 4, donorFrame.height <= 64 {
+                let center = CGPoint(x: donorFrame.midX, y: donorFrame.midY)
+                if await postRestoringClick(at: center, button: .left) {
+                    return .openedViaSyntheticClick
+                }
+            }
+            if let outerHandle = freshHandle ?? cachedHandle ?? slotFallbackHandle {
+                if performAXAction(outerHandle.raw, action: AXConst.pressAction as CFString) {
+                    return .openedViaAXPress
+                }
+                if performAXAction(outerHandle.raw, action: AXConst.showMenuAction as CFString) {
+                    return .openedViaAXShowMenu
+                }
+            }
+            logger.warning("Could not open culled menu bar item \(classifiedItem.item.displayName, privacy: .public)")
+            return .failedUnavailable
+        }
+
         // 3. Only send a cursor-restoring synthetic click when the item is genuinely visible on-row
         //    (NEVER click a collapsed parked frame sitting behind `<`!).
         let freshOverflow = freshScan.overflowIndicator ?? overflowIndicator
@@ -189,12 +227,23 @@ final class MenuBarActionExecutor: Sendable {
         }
 
         let freshScan = await axService.scan(targetDisplayCGFrame: targetDisplayCGFrame)
-        if let freshHandle = freshScan.elementHandles[classifiedItem.id],
+        let freshMatch = resolveMatchedItem(in: freshScan, for: classifiedItem)
+        let freshHandle = freshMatch.flatMap { freshScan.elementHandles[$0.id] }
+        if let freshHandle,
+           isDirectStatusControl(freshHandle.raw, isSystemItem: classifiedItem.item.isSystemItem),
            performAXAction(freshHandle.raw, action: AXConst.showMenuAction as CFString) {
             return .openedViaAXShowMenu
         }
 
-        let freshFrame = freshScan.rawItems.first(where: { $0.id == classifiedItem.id })?.cgFrame ?? classifiedItem.item.cgFrame
+        let donorFrame = freshMatch?.donorOnScreenCGFrame ?? classifiedItem.item.donorOnScreenCGFrame
+        if let donorFrame, donorFrame.width >= 4, donorFrame.height >= 4, donorFrame.height <= 64 {
+            let center = CGPoint(x: donorFrame.midX, y: donorFrame.midY)
+            if await postRestoringClick(at: center, button: .right) {
+                return .openedViaSyntheticClick
+            }
+        }
+
+        let freshFrame = freshMatch?.cgFrame ?? classifiedItem.item.cgFrame
         if classifiedItem.placement != .overflowed && isClickableOnScreenFrame(freshFrame, displayCGFrame: targetDisplayCGFrame) {
             let center = CGPoint(x: freshFrame.midX, y: freshFrame.midY)
             if await postRestoringClick(at: center, button: .right) {

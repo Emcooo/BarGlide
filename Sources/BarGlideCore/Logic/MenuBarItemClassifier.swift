@@ -310,7 +310,8 @@ public enum MenuBarItemClassifier {
             supportsPress: primary.supportsPress || secondary.supportsPress,
             supportsShowMenu: primary.supportsShowMenu || secondary.supportsShowMenu,
             discoverySource: .merged,
-            agentSlotIndex: primary.agentSlotIndex ?? secondary.agentSlotIndex
+            agentSlotIndex: primary.agentSlotIndex ?? secondary.agentSlotIndex,
+            donorOnScreenCGFrame: primary.donorOnScreenCGFrame ?? secondary.donorOnScreenCGFrame
         )
     }
 

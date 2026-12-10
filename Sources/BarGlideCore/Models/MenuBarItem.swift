@@ -76,6 +76,9 @@ public struct DiscoveredMenuBarItem: Hashable, Sendable {
     public let discoverySource: MenuBarDiscoverySource
     /// Direct child slot index inside `com.apple.MenuBarAgent`'s menu bar `AXWindow`, when discovered there.
     public let agentSlotIndex: Int?
+    /// When an item was culled from a narrow display's `MenuBarAgent` window and supplemented from a wider
+    /// sibling display, stores its live on-screen CoreGraphics frame on that sibling display.
+    public let donorOnScreenCGFrame: CGRect?
 
     public init(
         id: MenuBarItemID,
@@ -90,7 +93,8 @@ public struct DiscoveredMenuBarItem: Hashable, Sendable {
         supportsPress: Bool,
         supportsShowMenu: Bool,
         discoverySource: MenuBarDiscoverySource,
-        agentSlotIndex: Int? = nil
+        agentSlotIndex: Int? = nil,
+        donorOnScreenCGFrame: CGRect? = nil
     ) {
         self.id = id
         self.ownerPID = ownerPID
@@ -105,6 +109,7 @@ public struct DiscoveredMenuBarItem: Hashable, Sendable {
         self.supportsShowMenu = supportsShowMenu
         self.discoverySource = discoverySource
         self.agentSlotIndex = agentSlotIndex
+        self.donorOnScreenCGFrame = donorOnScreenCGFrame
     }
 
     /// Human-readable label shown in hover tooltips and Settings.

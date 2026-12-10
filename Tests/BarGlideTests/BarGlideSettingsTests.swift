@@ -10,10 +10,10 @@ final class BarGlideSettingsTests: XCTestCase {
 
         let store = SettingsStore(defaults: defaults, storageKey: "test_settings")
 
-        // Default load when empty reflects seamless inline left-of-notch UX
+        // Default load when empty reflects clean collapsed Apple menu bar UX (zero passive icons when collapsed)
         let initial = store.load()
         XCTAssertTrue(initial.attachToNativeOverflow)
-        XCTAssertTrue(initial.alwaysShowInFreeLeftSpace)
+        XCTAssertFalse(initial.alwaysShowInFreeLeftSpace)
         XCTAssertTrue(initial.enableMenuBarScrollTrigger)
         XCTAssertTrue(initial.enableClickAndDragPanning)
         XCTAssertEqual(initial.barPlacement, .leftOfNotch)
@@ -23,7 +23,7 @@ final class BarGlideSettingsTests: XCTestCase {
 
         var modified = initial
         modified.attachToNativeOverflow = false
-        modified.alwaysShowInFreeLeftSpace = false
+        modified.alwaysShowInFreeLeftSpace = true
         modified.enableClickAndDragPanning = false
         modified.barPlacement = .belowMenuBar
         modified.filterMode = .allItems
@@ -38,7 +38,7 @@ final class BarGlideSettingsTests: XCTestCase {
 
         let reloaded = store.load()
         XCTAssertFalse(reloaded.attachToNativeOverflow)
-        XCTAssertFalse(reloaded.alwaysShowInFreeLeftSpace)
+        XCTAssertTrue(reloaded.alwaysShowInFreeLeftSpace)
         XCTAssertFalse(reloaded.enableClickAndDragPanning)
         XCTAssertEqual(reloaded.barPlacement, .belowMenuBar)
         XCTAssertEqual(reloaded.filterMode, .allItems)
@@ -52,6 +52,6 @@ final class BarGlideSettingsTests: XCTestCase {
         // Backwards-compatible decoding when older JSON lacks `alwaysShowInFreeLeftSpace`
         let legacyJSON = Data(#"{"attachToNativeOverflow":true}"#.utf8)
         let decodedLegacy = try JSONDecoder().decode(BarGlideSettings.self, from: legacyJSON)
-        XCTAssertTrue(decodedLegacy.alwaysShowInFreeLeftSpace)
+        XCTAssertFalse(decodedLegacy.alwaysShowInFreeLeftSpace)
     }
 }

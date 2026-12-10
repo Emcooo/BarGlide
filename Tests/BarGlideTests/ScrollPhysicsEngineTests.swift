@@ -103,4 +103,20 @@ final class ScrollPhysicsEngineTests: XCTestCase {
         XCTAssertFalse(engine.isCoastingInertia)
         XCTAssertFalse(engine.needsAnimationTick)
     }
+
+    func testSmoothStepAtBoundaryProducesElasticBounceAndSnapsBack() {
+        var engine = ScrollPhysicsEngine(currentOffset: 200, maxOffset: 200, maxOverscroll: 32)
+        engine.apply(.smoothStep(delta: 44))
+
+        XCTAssertEqual(engine.targetOffset, 200, accuracy: 0.001)
+        XCTAssertGreaterThan(engine.currentOffset, 200)
+        XCTAssertTrue(engine.needsAnimationTick)
+
+        for _ in 0..<240 where engine.needsAnimationTick {
+            engine.step(dt: 1.0 / 120.0)
+        }
+
+        XCTAssertEqual(engine.currentOffset, 200, accuracy: 0.25)
+        XCTAssertFalse(engine.needsAnimationTick)
+    }
 }

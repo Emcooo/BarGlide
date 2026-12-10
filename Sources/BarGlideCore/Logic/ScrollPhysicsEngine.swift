@@ -145,7 +145,20 @@ public struct ScrollPhysicsEngine: Equatable, Sendable {
                 targetOffset = 0
                 return
             }
-            targetOffset = clamp(targetOffset + delta, min: 0, max: maxOffset)
+            let unclamped = targetOffset + delta
+            targetOffset = clamp(unclamped, min: 0, max: maxOffset)
+
+            // Provide immediate elastic edge feedback when a mouse wheel pushes against an active boundary
+            // so the strip visibly responds instead of appearing frozen at `0` or `maxOffset`.
+            if unclamped > maxOffset && currentOffset >= maxOffset - 1.0 && maxOverscroll > 0 {
+                let bounceCap = min(maxOverscroll * 0.45, 14.0)
+                let nudge = min(11.0, (unclamped - maxOffset) * 0.28)
+                currentOffset = min(maxOffset + bounceCap, currentOffset + nudge)
+            } else if unclamped < 0 && currentOffset <= 1.0 && maxOverscroll > 0 {
+                let bounceCap = min(maxOverscroll * 0.45, 14.0)
+                let nudge = max(-11.0, unclamped * 0.28)
+                currentOffset = max(-bounceCap, currentOffset + nudge)
+            }
 
         case .continuousDelta(let delta, let isMomentum):
             isCoastingInertia = false

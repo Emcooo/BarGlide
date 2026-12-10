@@ -37,9 +37,11 @@ enum AXConst {
 
 /// Measured horizontal bounds (in global CoreGraphics X) of the active app's menu bar on the left of the notch.
 struct FrontmostMenuBarBounds: Equatable, Sendable {
-    /// Right edge of ` + ActiveAppName` plus spacing (used in Expanded Mode).
+    /// Right edge of ONLY the Apple logo (``) plus small spacing (used in Expanded Mode, matching native macOS 27 `»`).
+    let appleLogoEndCGX: CGFloat
+    /// Right edge of ` + ActiveAppName` plus spacing.
     let compactTitleEndCGX: CGFloat
-    /// Right edge of the active app's last menu item (`Ablage ... Hilfe`) plus spacing (used in Passive Mode).
+    /// Right edge of the active app's last menu item (`Ablage ... Hilfe`) plus spacing (used in optional Passive Mode).
     let fullMenusEndCGX: CGFloat
 }
 
@@ -197,6 +199,7 @@ final class MenuBarAXService: Sendable {
             return nil
         }
 
+        var appleMaxX: CGFloat?
         var compactMaxX: CGFloat?
         var fullMaxX: CGFloat?
 
@@ -212,6 +215,9 @@ final class MenuBarAXService: Sendable {
                 continue
             }
 
+            if idx == 0 && frame.maxX <= displayCGFrame.minX + 96 {
+                appleMaxX = frame.maxX
+            }
             if idx < 2 && frame.maxX <= displayCGFrame.minX + 420 {
                 compactMaxX = compactMaxX.map { max($0, frame.maxX) } ?? frame.maxX
             }
@@ -221,8 +227,10 @@ final class MenuBarAXService: Sendable {
         guard let resolvedCompact = compactMaxX ?? fullMaxX else {
             return nil
         }
+        let resolvedApple = appleMaxX.map { $0 + 6 } ?? (displayCGFrame.minX + 48)
         let resolvedFull = max(resolvedCompact, fullMaxX ?? resolvedCompact)
         return FrontmostMenuBarBounds(
+            appleLogoEndCGX: resolvedApple,
             compactTitleEndCGX: resolvedCompact + 10,
             fullMenusEndCGX: resolvedFull + 12
         )
@@ -545,11 +553,163 @@ final class MenuBarAXService: Sendable {
             collected.append(finalized)
         }
 
+        // Phase D: Supplement active enabled third-party items culled by macOS 27 `MenuBarAgent`
+        // from this narrow display's window, using the widest sibling `MenuBarAgent` window as authority.
+        let supplemented = supplementCulledItemsFromWiderSiblingWindow(
+            targetItems: collected,
+            targetSlotCount: slotElements.count,
+            appElement: appElement,
+            containerFrame: containerFrame,
+            agentPID: agent.pid,
+            appsByPID: appsByPID,
+            excludingPID: excludingPID
+        )
+        if !supplemented.isEmpty {
+            collected.insert(contentsOf: supplemented, at: 0)
+        }
+
         return AgentScanOutput(
             items: collected,
             overflowIndicator: overflowInfo,
             overflowElement: overflowHandle
         )
+    }
+
+    private func supplementCulledItemsFromWiderSiblingWindow(
+        targetItems: [ScannedHandleItem],
+        targetSlotCount: Int,
+        appElement: AXUIElement,
+        containerFrame: CGRect,
+        agentPID: pid_t,
+        appsByPID: [pid_t: RunningAppDescriptor],
+        excludingPID: pid_t
+    ) -> [ScannedHandleItem] {
+        guard containerFrame.width >= 100,
+              let windows = copyElementArray(appElement, attribute: AXConst.windows as CFString) else {
+            return []
+        }
+
+        var bestSibling: (window: AXUIElement, frame: CGRect, slots: [AXUIElement])?
+        for window in windows {
+            let frame = copyFrame(window)
+            guard frame.width >= 100, frame.height >= 16, frame.height <= 64 else { continue }
+            let sameWindow = abs(frame.minX - containerFrame.minX) <= 4
+                && abs(frame.minY - containerFrame.minY) <= 4
+            if sameWindow { continue }
+
+            guard let siblingSlots = copyElementArray(window, attribute: AXConst.children as CFString),
+                  siblingSlots.count > targetSlotCount else {
+                continue
+            }
+            if bestSibling == nil || siblingSlots.count > (bestSibling?.slots.count ?? 0) {
+                bestSibling = (window, frame, siblingSlots)
+            }
+        }
+
+        guard let bestSibling else { return [] }
+
+        var siblingRawSlots: [RawAgentSlot] = []
+        siblingRawSlots.reserveCapacity(bestSibling.slots.count)
+        var ignoredOverflow: OverflowIndicatorInfo?
+        var ignoredOverflowHandle: UncheckedAXElement?
+
+        for (slotIndex, slotElement) in bestSibling.slots.prefix(160).enumerated() {
+            let role = copyString(slotElement, attribute: AXConst.role as CFString) ?? ""
+            if role == AXConst.applicationRole { continue }
+            let slotID = copyString(slotElement, attribute: AXConst.identifier as CFString)
+            if OverflowIndicatorInfo.isOverflowIdentifier(slotID) { continue }
+
+            if let parsed = parseRawSlot(
+                slotElement: slotElement,
+                slotIndex: slotIndex,
+                agentPID: agentPID,
+                excludingPID: excludingPID,
+                overflowInfo: &ignoredOverflow,
+                overflowHandle: &ignoredOverflowHandle
+            ) {
+                siblingRawSlots.append(parsed)
+            }
+        }
+
+        if siblingRawSlots.contains(where: { $0.ownerPID > 0 && $0.ownerPID != agentPID && !$0.details.hasDetailedMetadata }) {
+            enrichInactiveSlots(
+                &siblingRawSlots,
+                appElement: appElement,
+                containerFrame: bestSibling.frame,
+                agentPID: agentPID
+            )
+        }
+
+        var siblingCollected: [ScannedHandleItem] = []
+        siblingCollected.reserveCapacity(siblingRawSlots.count)
+        var siblingSignatures: [String: Int] = [:]
+        for rawSlot in siblingRawSlots {
+            siblingCollected.append(
+                finalizeSlotItem(
+                    rawSlot,
+                    agentPID: agentPID,
+                    appsByPID: appsByPID,
+                    seenSignatureCounts: &siblingSignatures
+                )
+            )
+        }
+
+        siblingCollected.sort { lhs, rhs in
+            if abs(lhs.item.cgFrame.minX - rhs.item.cgFrame.minX) > 1 {
+                return lhs.item.cgFrame.minX < rhs.item.cgFrame.minX
+            }
+            return (lhs.item.agentSlotIndex ?? 0) < (rhs.item.agentSlotIndex ?? 0)
+        }
+
+        let culledItems = CulledItemMatcher.findCulledItems(
+            targetItems: targetItems.map(\.item),
+            siblingItems: siblingCollected.map(\.item)
+        )
+        guard !culledItems.isEmpty else { return [] }
+
+        let handlesByID = Dictionary(
+            siblingCollected.map { ($0.item.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+
+        let targetBarHeight = containerFrame.height > 0 ? containerFrame.height : 33
+        var result: [ScannedHandleItem] = []
+        result.reserveCapacity(culledItems.count)
+
+        for (idx, culled) in culledItems.enumerated() {
+            guard let donor = handlesByID[culled.id] else { continue }
+            let offRowFrame = CGRect(
+                x: -10_000,
+                y: -10_000,
+                width: max(20, donor.item.cgFrame.width),
+                height: targetBarHeight
+            )
+            let supplementedItem = DiscoveredMenuBarItem(
+                id: donor.item.id,
+                ownerPID: donor.item.ownerPID,
+                bundleIdentifier: donor.item.bundleIdentifier,
+                ownerName: donor.item.ownerName,
+                title: donor.item.title,
+                axDescription: donor.item.axDescription,
+                axIdentifier: donor.item.axIdentifier,
+                cgFrame: offRowFrame,
+                isSystemItem: false,
+                supportsPress: donor.item.supportsPress,
+                supportsShowMenu: donor.item.supportsShowMenu,
+                discoverySource: .menuBarAgent,
+                agentSlotIndex: -(culledItems.count - idx),
+                donorOnScreenCGFrame: donor.item.cgFrame
+            )
+            result.append(
+                ScannedHandleItem(
+                    item: supplementedItem,
+                    handle: donor.handle,
+                    slotFallbackHandle: donor.slotFallbackHandle
+                )
+            )
+        }
+
+        return result
     }
 
     private struct SlotDetails {

@@ -84,4 +84,66 @@ final class SlotMetadataMatcherTests: XCTestCase {
         XCTAssertEqual(matched[13]?.axIdentifier, "com.example.stats.cpu")
         XCTAssertNil(matched[23], "Already-detailed target should not be overwritten")
     }
+
+    func testCulledItemMatcherFindsLeftmostMissingThirdPartyItemsAndPartialMultiItemPIDs() {
+        func makeItem(pid: Int32, name: String, axID: String? = nil, x: CGFloat, isSystem: Bool = false) -> DiscoveredMenuBarItem {
+            DiscoveredMenuBarItem(
+                id: MenuBarItemID(bundleIdentifier: "com.example.\(name.lowercased()):\(pid)", ownerName: name, axIdentifier: axID, title: name),
+                ownerPID: pid,
+                bundleIdentifier: "com.example.\(name.lowercased())",
+                ownerName: name,
+                title: name,
+                axDescription: nil,
+                axIdentifier: axID,
+                cgFrame: CGRect(x: x, y: 0, width: 36, height: 30),
+                isSystemItem: isSystem,
+                supportsPress: true,
+                supportsShowMenu: false,
+                discoverySource: .menuBarAgent
+            )
+        }
+
+        // Wide display has 13 leftmost culled apps + 2 visible/collapsed apps + 6 multi-item stats + 1 system extra
+        let siblingItems: [DiscoveredMenuBarItem] = [
+            makeItem(pid: 101, name: "Chat", x: 1926),
+            makeItem(pid: 102, name: "Mail", x: 1962),
+            makeItem(pid: 103, name: "Editor", x: 2000),
+            makeItem(pid: 104, name: "Translate", x: 2038),
+            makeItem(pid: 105, name: "Assistant", x: 2076),
+            makeItem(pid: 106, name: "Drive", x: 2114),
+            makeItem(pid: 107, name: "CloudPersonal", x: 2146),
+            makeItem(pid: 108, name: "CloudTeam", x: 2182),
+            makeItem(pid: 109, name: "CloudBackup", x: 2218),
+            makeItem(pid: 110, name: "VPN", x: 2254),
+            makeItem(pid: 111, name: "Updater", x: 2292),
+            makeItem(pid: 112, name: "Windows", x: 2350),
+            makeItem(pid: 113, name: "Capture", x: 2388),
+            // Multi-item PID 929: 2 leftmost culled (sensors, disks), 2 present on narrow display (cpu, time)
+            makeItem(pid: 929, name: "Stats", axID: "sensors", x: 2450),
+            makeItem(pid: 929, name: "Stats", axID: "disks", x: 2490),
+            makeItem(pid: 929, name: "Stats", axID: "cpu", x: 2530),
+            makeItem(pid: 929, name: "Stats", axID: "time", x: 2570),
+            // Present on narrow display
+            makeItem(pid: 200, name: "Clipboard", x: 2620),
+            // System item on wide display (must never be supplemented as culled third-party item)
+            makeItem(pid: 661, name: "SystemExtra", axID: "com.apple.menuextra.wifi", x: 3128, isSystem: true)
+        ]
+
+        let targetItems: [DiscoveredMenuBarItem] = [
+            makeItem(pid: 929, name: "Stats", axID: "cpu", x: 4483),
+            makeItem(pid: 929, name: "Stats", axID: "time", x: 4740),
+            makeItem(pid: 200, name: "Clipboard", x: 4522)
+        ]
+
+        let culled = CulledItemMatcher.findCulledItems(targetItems: targetItems, siblingItems: siblingItems)
+
+        XCTAssertEqual(culled.count, 15)
+        XCTAssertEqual(
+            culled.prefix(13).map(\.ownerName),
+            ["Chat", "Mail", "Editor", "Translate", "Assistant", "Drive", "CloudPersonal", "CloudTeam", "CloudBackup", "VPN", "Updater", "Windows", "Capture"]
+        )
+        XCTAssertEqual(culled.suffix(2).compactMap(\.axIdentifier), ["sensors", "disks"])
+        XCTAssertFalse(culled.contains(where: { $0.isSystemItem }))
+        XCTAssertFalse(culled.contains(where: { $0.ownerPID == 200 }))
+    }
 }

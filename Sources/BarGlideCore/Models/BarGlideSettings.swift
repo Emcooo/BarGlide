@@ -72,7 +72,7 @@ public struct BarGlideSettings: Codable, Equatable, Sendable {
 
     public init(
         attachToNativeOverflow: Bool = true,
-        alwaysShowInFreeLeftSpace: Bool = true,
+        alwaysShowInFreeLeftSpace: Bool = false,
         enableMenuBarScrollTrigger: Bool = true,
         enableClickAndDragPanning: Bool = true,
         barPlacement: BarPlacement = .leftOfNotch,
@@ -107,7 +107,7 @@ public struct BarGlideSettings: Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.attachToNativeOverflow = try container.decodeIfPresent(Bool.self, forKey: .attachToNativeOverflow) ?? true
-        self.alwaysShowInFreeLeftSpace = try container.decodeIfPresent(Bool.self, forKey: .alwaysShowInFreeLeftSpace) ?? true
+        self.alwaysShowInFreeLeftSpace = try container.decodeIfPresent(Bool.self, forKey: .alwaysShowInFreeLeftSpace) ?? false
         self.enableMenuBarScrollTrigger = try container.decodeIfPresent(Bool.self, forKey: .enableMenuBarScrollTrigger) ?? true
         self.enableClickAndDragPanning = try container.decodeIfPresent(Bool.self, forKey: .enableClickAndDragPanning) ?? true
         self.barPlacement = try container.decodeIfPresent(BarPlacement.self, forKey: .barPlacement) ?? .leftOfNotch
@@ -152,8 +152,8 @@ public final class SettingsStore: @unchecked Sendable {
     private let storageKey: String
     private let lock = NSLock()
 
-    // Bumped key so users upgrading from v1 automatically receive the inline left-of-notch defaults.
-    public static let defaultKey = "com.emcooo.barglide.settings.v2"
+    // Bumped key so users upgrading receive clean collapsed-by-default Apple menu bar behavior.
+    public static let defaultKey = "com.emcooo.barglide.settings.v3"
 
     public init(defaults: UserDefaults = .standard, storageKey: String = SettingsStore.defaultKey) {
         self.defaults = defaults

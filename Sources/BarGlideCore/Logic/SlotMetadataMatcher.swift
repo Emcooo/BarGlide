@@ -113,3 +113,70 @@ public enum SlotMetadataMatcher {
         return matched
     }
 }
+
+/// Identifies active third-party status items present on a wider sibling `MenuBarAgent` window
+/// that macOS 27 culled from a narrower notched display's `MenuBarAgent` window.
+public enum CulledItemMatcher {
+    /// Returns the non-system third-party items from `siblingItems` (expected sorted left-to-right)
+    /// that are missing from `targetItems`, preserving exact left-to-right sibling order.
+    public static func findCulledItems(
+        targetItems: [DiscoveredMenuBarItem],
+        siblingItems: [DiscoveredMenuBarItem]
+    ) -> [DiscoveredMenuBarItem] {
+        let thirdPartySiblings = siblingItems.filter { $0.ownerPID > 0 && !$0.isSystemItem }
+        guard !thirdPartySiblings.isEmpty else { return [] }
+
+        var targetByPID: [Int32: [DiscoveredMenuBarItem]] = [:]
+        for item in targetItems where item.ownerPID > 0 && !item.isSystemItem {
+            targetByPID[item.ownerPID, default: []].append(item)
+        }
+
+        var siblingIndicesByPID: [Int32: [Int]] = [:]
+        for (idx, item) in thirdPartySiblings.enumerated() {
+            siblingIndicesByPID[item.ownerPID, default: []].append(idx)
+        }
+
+        var culledIndices: Set<Int> = []
+
+        for (pid, siblingIndices) in siblingIndicesByPID {
+            let targetForPID = targetByPID[pid] ?? []
+            if targetForPID.isEmpty {
+                for idx in siblingIndices {
+                    culledIndices.insert(idx)
+                }
+                continue
+            }
+
+            let excessCount = siblingIndices.count - targetForPID.count
+            guard excessCount > 0 else { continue }
+
+            var remainingTargetIDs: [String] = targetForPID.compactMap { item in
+                guard let id = item.axIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty else {
+                    return nil
+                }
+                return id
+            }
+
+            var unmatchedSiblingIndices: [Int] = []
+            for idx in siblingIndices {
+                if let sibID = thirdPartySiblings[idx].axIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !sibID.isEmpty,
+                   let matchPos = remainingTargetIDs.firstIndex(of: sibID) {
+                    remainingTargetIDs.remove(at: matchPos)
+                } else {
+                    unmatchedSiblingIndices.append(idx)
+                }
+            }
+
+            // macOS 27 culls overflow from the left while preserving rightmost items on narrow displays,
+            // so take the leftmost `excessCount` unmatched sibling items.
+            for idx in unmatchedSiblingIndices.prefix(excessCount) {
+                culledIndices.insert(idx)
+            }
+        }
+
+        return thirdPartySiblings.enumerated().compactMap { idx, item in
+            culledIndices.contains(idx) ? item : nil
+        }
+    }
+}

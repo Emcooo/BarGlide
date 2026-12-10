@@ -63,7 +63,9 @@ final class BarGlideCoordinator {
     private var cachedIconsByCrossDisplayKey: [String: CapturedIconPayload] = [:]
     private var cachedIconsByUniquePID: [Int32: CapturedIconPayload] = [:]
     private var cachedIconsByPIDOrder: [Int32: [CapturedIconPayload]] = [:]
+    private var sessionCulledItemsCache: [DiscoveredMenuBarItem] = []
     private var cachedBackdrop: MenuBarBackdropCapture?
+    private var appleLogoLeadingReservedWidth: CGFloat = 48
     private var compactLeadingReservedWidth: CGFloat = 140
     private var fullMenusLeadingReservedWidth: CGFloat = 460
     private var isExpandedInlineMode: Bool = false
@@ -279,6 +281,7 @@ final class BarGlideCoordinator {
             forDisplayCGFrame: geometry.cgScreenFrame,
             notchMinCGX: geometry.cgNotchRect?.minX
         ) {
+            appleLogoLeadingReservedWidth = min(76, max(36, menuBounds.appleLogoEndCGX - geometry.cgScreenFrame.minX))
             compactLeadingReservedWidth = max(0, menuBounds.compactTitleEndCGX - geometry.cgScreenFrame.minX)
             fullMenusLeadingReservedWidth = max(0, menuBounds.fullMenusEndCGX - geometry.cgScreenFrame.minX)
         }
@@ -288,8 +291,47 @@ final class BarGlideCoordinator {
         cachedOverflowElement = scanResult.overflowElement
         let preferredPositions = positionPreferences.readPreferredPositions()
 
+        // Cache live-verified culled items discovered from wider sibling displays so they remain available
+        // if the user unplugs the external display later in the same session.
+        let currentCulled = scanResult.rawItems.filter { $0.donorOnScreenCGFrame != nil }
+        var effectiveRawItems = scanResult.rawItems
+        if !currentCulled.isEmpty {
+            sessionCulledItemsCache = currentCulled
+        } else if displayGeometries.count == 1 && !sessionCulledItemsCache.isEmpty {
+            let presentPIDs = Set(scanResult.rawItems.map(\.ownerPID))
+            let runningPIDs = Set(
+                NSWorkspace.shared.runningApplications
+                    .filter { !$0.isTerminated && $0.processIdentifier > 0 }
+                    .map(\.processIdentifier)
+            )
+            let carryOver = sessionCulledItemsCache.compactMap { cached -> DiscoveredMenuBarItem? in
+                guard runningPIDs.contains(cached.ownerPID), !presentPIDs.contains(cached.ownerPID) else {
+                    return nil
+                }
+                return DiscoveredMenuBarItem(
+                    id: cached.id,
+                    ownerPID: cached.ownerPID,
+                    bundleIdentifier: cached.bundleIdentifier,
+                    ownerName: cached.ownerName,
+                    title: cached.title,
+                    axDescription: cached.axDescription,
+                    axIdentifier: cached.axIdentifier,
+                    cgFrame: cached.cgFrame,
+                    isSystemItem: false,
+                    supportsPress: cached.supportsPress,
+                    supportsShowMenu: cached.supportsShowMenu,
+                    discoverySource: cached.discoverySource,
+                    agentSlotIndex: cached.agentSlotIndex,
+                    donorOnScreenCGFrame: nil
+                )
+            }
+            if !carryOver.isEmpty {
+                effectiveRawItems.insert(contentsOf: carryOver, at: 0)
+            }
+        }
+
         let snapshot = MenuBarItemClassifier.classify(
-            rawItems: scanResult.rawItems,
+            rawItems: effectiveRawItems,
             geometry: geometry,
             overflowIndicator: scanResult.overflowIndicator,
             pinnedIDs: settings.pinnedIDSet,
@@ -301,7 +343,7 @@ final class BarGlideCoordinator {
 
         let expandedStripCGFrame = computeExpandedStripCGFrame(
             for: geometry,
-            leadingReservedWidth: compactLeadingReservedWidth
+            leadingReservedWidth: appleLogoLeadingReservedWidth
         )
 
         let quickCached = await captureService.cachedIcons(for: snapshot.allItems)
@@ -497,7 +539,7 @@ final class BarGlideCoordinator {
                 geometry: targetGeometry,
                 settings: settings,
                 backdropCapture: cachedBackdrop,
-                leadingReservedWidth: compactLeadingReservedWidth,
+                leadingReservedWidth: appleLogoLeadingReservedWidth,
                 anchorAppKitX: anchorAppKitX,
                 resetScroll: true
             )
@@ -585,7 +627,7 @@ final class BarGlideCoordinator {
                         placement: settings.barPlacement,
                         anchorAppKitX: anchorAppKitX,
                         maxWidthRatio: settings.maxBarWidthRatio,
-                        leadingReservedWidth: compactLeadingReservedWidth
+                        leadingReservedWidth: appleLogoLeadingReservedWidth
                     )
                     let stripCG = ScreenGeometryProvider.coordinateConverter().appKitToCG(rect: layout.appKitFrame)
                     panelController.present(
@@ -612,7 +654,7 @@ final class BarGlideCoordinator {
                 placement: settings.barPlacement,
                 anchorAppKitX: anchorAppKitX,
                 maxWidthRatio: settings.maxBarWidthRatio,
-                leadingReservedWidth: compactLeadingReservedWidth,
+                leadingReservedWidth: appleLogoLeadingReservedWidth,
                 contentWidthOverride: contentWidth
             )
             let stripCG = ScreenGeometryProvider.coordinateConverter().appKitToCG(rect: layout.appKitFrame)
@@ -759,7 +801,11 @@ final class BarGlideCoordinator {
             let clickedOverflowButton = clickHitKnownOverflow || clickHitLiveOverflow
 
             if overflow?.isExpanded == true {
+                let wasExpanded = self.isExpandedInlineMode
                 self.isExpandedInlineMode = true
+                if !wasExpanded, let snapshot = self.latestSnapshot, snapshot.displayID == geometry.displayID {
+                    self.renderCurrentMode(using: snapshot, anchorAppKitX: nil, resetScroll: true)
+                }
                 await self.refreshInventory(targetGeometry: geometry, captureLiveIcons: true)
                 return
             }
@@ -1120,6 +1166,7 @@ final class BarGlideCoordinator {
                 forDisplayCGFrame: geometry.cgScreenFrame,
                 notchMinCGX: geometry.cgNotchRect?.minX
             ) {
+                self.appleLogoLeadingReservedWidth = min(76, max(36, menuBounds.appleLogoEndCGX - geometry.cgScreenFrame.minX))
                 self.compactLeadingReservedWidth = max(0, menuBounds.compactTitleEndCGX - geometry.cgScreenFrame.minX)
                 self.fullMenusLeadingReservedWidth = max(0, menuBounds.fullMenusEndCGX - geometry.cgScreenFrame.minX)
             }
